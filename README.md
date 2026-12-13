@@ -95,6 +95,8 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md),
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `SEARCH_API_KEYS`.
 
+Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`; `30s` and the other duration forms are accepted) is how long the audit backlog may keep being delivered after SIGTERM. The force-exit budget is 5 000 + `CONTENT_TIMEOUT_MS` + `AUDIT_DRAIN_MS` + 5 000 = 25 000 ms by default; PM2's `kill_timeout` (30 000) must stay above it, see [docs/READINESS.md](docs/READINESS.md).
+
 ## Security notes
 
 - API keys compared in constant time; per-key rate limit; read/write roles checked before body validation; index scoping on every endpoint that names an index, including listings and stats.

@@ -19,7 +19,10 @@ module.exports = {
       max_memory_restart: '300M',
       wait_ready: true,         // process.send('ready') after listen()
       listen_timeout: 10000,
-      kill_timeout: 35000,      // SIGTERM → finish in-flight requests → exit (internal force-exit at 30s)
+      // SIGTERM → finish in-flight requests (a content hook may be fetching a release) → audit drain → close. Must exceed the
+      // service's own force-exit (Config.forceExitMs = 5000 request drain + CONTENT_TIMEOUT_MS + AUDIT_DRAIN_MS + 5000 margin
+      // = 5 000 + 10 000 + 5 000 + 5 000 = 25 000 ms with the default .env); raise it when you raise those.
+      kill_timeout: 30000,
       merge_logs: true,
       env: { NODE_ENV: 'production' },
     },
