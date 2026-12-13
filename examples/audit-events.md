@@ -45,4 +45,4 @@ One event per completed write request, `outcome: "success"` for 2xx, `outcome: "
 }
 ```
 
-`meta` carries the request patch or a summary (counts) where useful; secrets never appear in it. Query the audit service by `source=atc-search`, `actionPrefix=atc-search.` or by target to reconstruct what happened to an entity.
+`meta` carries a summary where useful: counts, or for `index.update` the names of the changed fields (`{ "fields": ["description", "facets"] }`), never their values, so free text an operator typed and secrets never appear in it. Query the audit service by `source=atc-search`, `actionPrefix=atc-search.` or by target to reconstruct what happened to an entity.

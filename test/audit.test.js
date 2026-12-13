@@ -49,6 +49,10 @@ test('API: write routes record audit events with actor, target and request conte
   const denied = await app.inject({ method: 'POST', url: '/v1/indexes', headers: bearer(READ_KEY), payload: { name: 'x' } });
   assert.equal(denied.statusCode, 403);
   assert.deepEqual([audit.buffer.length, audit.buffer[1].action, audit.buffer[1].outcome], [2, 'atc-search.index.create', 'denied']);
+  const patched = await app.inject({ method: 'PATCH', url: '/v1/indexes/products', headers: bearer(WRITE_KEY), payload: { description: 'Free text an operator typed', facets: ['brand'] } });
+  assert.equal(patched.statusCode, 200);
+  assert.deepEqual(audit.buffer[2].meta, { fields: ['description', 'facets'] }, 'the patch meta names the fields, never the free-text values');
+  audit.buffer.splice(2, 1);
   await app.inject({ url: '/v1/nope', headers: bearer(WRITE_KEY) });
   assert.equal(audit.buffer.length, 2, 'reads and 404s are not audit events');
 });
