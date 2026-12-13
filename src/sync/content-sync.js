@@ -83,10 +83,9 @@ export class ContentSync {
     return run;
   }
 
-  /** The release number an index currently mirrors, from the description the sync itself wrote; 0 when unknown. @param {string} index */
+  /** The release number an index currently mirrors (recorded by the sync itself); 0 when none. @param {string} index */
   #mirrored(index) {
-    const m = /release (\d+) /.exec(this.service.indexes.get(index)?.description ?? '');
-    return m ? Number(m[1]) : 0;
+    return Number(this.service.indexes.get(index)?.sync_release ?? 0);
   }
 
   /** @param {string} namespace @param {number} [release] */
@@ -94,11 +93,14 @@ export class ContentSync {
     try {
       const ns = encodeURIComponent(namespace);
       const number = release ?? (await this.#get(`/v1/namespaces/${ns}/releases?limit=1`)).items?.[0]?.number;
-      if (!number) throw new SearchError('INVALID_QUERY', `namespace "${namespace}" has no published release yet`);
+      if (number === undefined || number === null) throw new SearchError('INVALID_QUERY', `namespace "${namespace}" has no published release yet`);
+      if (!Number.isSafeInteger(number) || number < 1) throw new SearchError('UPSTREAM_FAILED', 'atc-content answered with a release number that is not a positive integer');
       const index = `${this.target.prefix}${namespace}`;
       const mirrored = this.#mirrored(index);
       if (Number(number) < mirrored) { this.counts.ignored++; return { index, release: Number(number), removed: 0, indexed: 0, skipped: true, mirrored }; }
-      const content = ContentSync.#releaseContent(await this.#get(`/v1/namespaces/${ns}/releases/${number}`));
+      const body = await this.#get(`/v1/namespaces/${ns}/releases/${number}`);
+      const content = ContentSync.#releaseContent(body);
+      const published = typeof body.release.createdAt === 'string' ? Date.parse(body.release.createdAt) : NaN;
       /** @type {import('../types.js').DocumentInput[]} */
       const docs = [];
       for (const [key, k] of Object.entries(content.keys)) {
@@ -111,8 +113,7 @@ export class ContentSync {
         }
       }
       const description = `Published content of "${namespace}", release ${number} (atc-content)`;
-      const r = this.service.replaceIndex(index, docs, 'atc-content', { description, facets: ['locale'], language: this.target.language });
-      if (mirrored) this.service.updateIndex(index, { description });
+      const r = this.service.replaceIndex(index, docs, 'atc-content', { description, facets: ['locale'], language: this.target.language }, { release: Number(number), publishedAt: Number.isFinite(published) ? published : null });
       this.counts.ok++;
       return { index, release: Number(number), ...r };
     } catch (err) {

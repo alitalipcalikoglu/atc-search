@@ -3,6 +3,9 @@ import { Highlighter } from './highlighter.js';
 import { QueryParser } from './query-parser.js';
 import { Analyzer } from './analyzer.js';
 import { TextFold } from './text-fold.js';
+import { Filters } from './filters.js';
+import { Vocabulary } from './vocabulary.js';
+import { Cursor, CursorError } from '@atc-web/atc-service-core/pagination';
 
 /** @typedef {import('../types.js').IndexRow} IndexRow */
 /** @typedef {import('../types.js').DocumentInput} DocumentInput */
@@ -10,7 +13,7 @@ import { TextFold } from './text-fold.js';
 /** @typedef {import('../types.js').Weights} Weights */
 /** @typedef {import('../types.js').SearchQuery} SearchQuery */
 
-/** Index lifecycle, document validation and bulk indexing, ranked search with facets, suggestions. */
+/** Index lifecycle, document validation and bulk indexing, ranked search with facets, suggestions, FTS maintenance. */
 export class SearchService {
   static NAME = /^[a-z0-9]+([.\-_][a-z0-9]+)*$/;
   static ATTR_KEY = /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/;
@@ -37,13 +40,17 @@ export class SearchService {
   // ---- indexes
 
   /**
-   * @param {{ name: string, description?: string, weights?: Partial<Weights>, facets?: string[], language?: 'none'|'tr' }} input
+   * @param {{ name: string, description?: string, weights?: Partial<Weights>, facets?: string[], language?: 'none'|'tr', typoTolerance?: boolean }} input
    * @param {string} actor
    */
   createIndex(input, actor) {
     if (this.indexes.get(input.name)) throw new SearchError('INDEX_EXISTS', `index "${input.name}" already exists`);
     const now = this.now();
-    return this.indexes.insert({ name: input.name, description: input.description ?? '', weights: JSON.stringify(SearchService.#weights(input.weights)), facets: JSON.stringify(SearchService.#facets(input.facets)), language: SearchService.#language(input.language), created_by: actor, created_at: now, updated_at: now });
+    return this.indexes.insert({
+      name: input.name, description: input.description ?? '', weights: JSON.stringify(SearchService.#weights(input.weights)), facets: JSON.stringify(SearchService.#facets(input.facets)), language: SearchService.#language(input.language),
+      synonyms: '[]', stopwords: '[]', typo_tolerance: input.typoTolerance ? 1 : 0, sync_release: null, synced_at: null, sync_published_at: null,
+      created_by: actor, created_at: now, updated_at: now,
+    });
   }
 
   /** @param {string} name */
@@ -53,7 +60,7 @@ export class SearchService {
 
   /**
    * @param {string} name
-   * @param {{ description?: string, weights?: Partial<Weights>, facets?: string[], language?: 'none'|'tr' }} patch
+   * @param {{ description?: string, weights?: Partial<Weights>, facets?: string[], language?: 'none'|'tr', typoTolerance?: boolean }} patch
    */
   updateIndex(name, patch) {
     const row = this.indexes.require(name);
@@ -64,6 +71,7 @@ export class SearchService {
       weights: patch.weights === undefined ? row.weights : JSON.stringify(SearchService.#weights({ ...JSON.parse(row.weights), ...patch.weights })),
       facets: patch.facets === undefined ? row.facets : JSON.stringify(SearchService.#facets(patch.facets)),
       language,
+      typo_tolerance: patch.typoTolerance === undefined ? row.typo_tolerance : patch.typoTolerance ? 1 : 0,
       updated_at: this.now(),
     };
     // A new language rewrites the index's full-text rows in the same transaction, so queries never see a mix.
@@ -71,6 +79,26 @@ export class SearchService {
       if (language !== row.language) this.documents.reindex(name, Analyzer.for(language));
       return this.indexes.update(next);
     });
+  }
+
+  /**
+   * Replace the index's synonym groups (applied at query time, no reindex).
+   * @param {string} name @param {unknown} groups
+   */
+  setSynonyms(name, groups) {
+    const row = this.indexes.require(name);
+    const synonyms = JSON.stringify(Vocabulary.synonymGroups(groups));
+    return this.db.transaction(() => this.indexes.update({ ...row, synonyms, updated_at: this.now() }));
+  }
+
+  /**
+   * Replace the index's stop-words (applied at query time, no reindex).
+   * @param {string} name @param {unknown} words
+   */
+  setStopwords(name, words) {
+    const row = this.indexes.require(name);
+    const stopwords = JSON.stringify(Vocabulary.stopwords(words));
+    return this.db.transaction(() => this.indexes.update({ ...row, stopwords, updated_at: this.now() }));
   }
 
   /** Deletes the index and every document in it. @param {string} name */
@@ -105,7 +133,7 @@ export class SearchService {
       let created = 0;
       let updated = 0;
       for (const p of prepared) {
-        if (this.documents.upsert({ index, source, ...p.doc }, p.attrRows, now, analyzer) === 'created') created++;
+        if (this.documents.upsert({ index, source, ...p.doc }, p.rows, now, analyzer) === 'created') created++;
         else updated++;
       }
       return { created, updated };
@@ -119,15 +147,17 @@ export class SearchService {
    * @param {DocumentInput[]} docs
    * @param {string} source
    * @param {{ description: string, facets: string[], language: 'none'|'tr' }} create  Definition when the index does not exist yet.
+   * @param {{ release: number, publishedAt: number|null }} [sync]  The content release this replace mirrors, recorded in the same transaction.
    */
-  replaceIndex(index, docs, source, create) {
+  replaceIndex(index, docs, source, create, sync) {
     const prepared = docs.map((d, i) => this.#validate(d, i));
     return this.db.transaction(() => {
       if (!this.indexes.get(index)) this.createIndex({ name: index, ...create }, source);
       const analyzer = Analyzer.for(this.indexes.require(index).language);
       const removed = this.documents.clear(index);
       const now = this.now();
-      for (const p of prepared) this.documents.upsert({ index, source, ...p.doc }, p.attrRows, now, analyzer);
+      for (const p of prepared) this.documents.upsert({ index, source, ...p.doc }, p.rows, now, analyzer);
+      if (sync) this.indexes.setSync(index, { description: create.description, release: sync.release, syncedAt: now, publishedAt: sync.publishedAt });
       return { removed, indexed: prepared.length };
     });
   }
@@ -142,8 +172,8 @@ export class SearchService {
 
   /** @param {string} index @param {string} id */
   removeDocument(index, id) {
-    this.indexes.require(index);
-    if (!this.db.transaction(() => this.documents.delete(index, id))) throw new SearchError('DOCUMENT_NOT_FOUND', `document "${id}" not found in "${index}"`);
+    const analyzer = Analyzer.for(this.indexes.require(index).language);
+    if (!this.db.transaction(() => this.documents.delete(index, id, analyzer))) throw new SearchError('DOCUMENT_NOT_FOUND', `document "${id}" not found in "${index}"`);
   }
 
   // ---- search
@@ -157,9 +187,11 @@ export class SearchService {
     const limit = Math.min(q.limit ?? 20, this.options.maxPage);
     const offset = q.cursor ? SearchService.#offsetOf(q.cursor) : 0;
     if (offset > this.options.maxOffset) throw new SearchError('INVALID_QUERY', `offset must be <= ${this.options.maxOffset}`);
-    const filters = SearchService.#filters(q.filters);
+    const filters = Filters.parse(q.filters);
     const analyzer = Analyzer.for(row.language);
-    const parsed = QueryParser.parse(q.q ?? '', (w) => analyzer.term(w));
+    const typo = q.typo ?? row.typo_tolerance === 1;
+    const corrector = typo ? { known: (/** @type {string} */ t, /** @type {boolean} */ p) => this.documents.knows(index, t, p), closest: (/** @type {string} */ t) => this.documents.closest(index, t) } : null;
+    const parsed = QueryParser.parse(q.q ?? '', (w) => analyzer.term(w), { vocabulary: new Vocabulary(row, analyzer), corrector });
     const weights = /** @type {Weights} */ (JSON.parse(row.weights));
     const { total, rows } = this.documents.search({ index, match: parsed.match, weights, filters, sort: q.sort ?? 'relevance', limit, offset });
     const hl = q.highlight ? new Highlighter(parsed.terms, {}, (w) => analyzer.term(w)) : null;
@@ -168,11 +200,69 @@ export class SearchService {
     this.searches.set(index, (this.searches.get(index) ?? 0) + 1);
     const next = offset + rows.length;
     return {
-      total, query: parsed.match,
+      total, query: parsed.match, corrected: parsed.corrected,
       nextCursor: rows.length === limit && next < total && next <= this.options.maxOffset ? Buffer.from(`o:${next}`).toString('base64url') : null,
       items: rows.map((r) => ({ ...SearchService.view(r), score: parsed.match ? -Number(r.rank) : null, ...(hl ? { highlights: { title: hl.mark(r.title), body: hl.snippet(r.body) } } : {}) })),
       facets,
     };
+  }
+
+  /**
+   * Keyset browse of an index, newest first over `(updated_at, id)`: pages stay stable while
+   * documents are written, and there is no depth limit.
+   * @param {string} index @param {{ limit?: number, cursor?: string }} q
+   */
+  browse(index, q) {
+    this.indexes.require(index);
+    const limit = Math.min(q.limit ?? 50, this.options.maxPage);
+    /** @type {{ u: number, i: string }|null} */ let after = null;
+    if (q.cursor) {
+      try {
+        after = Cursor.decode(q.cursor, /** @returns {p is { u: number, i: string }} */ (p) => Number.isSafeInteger(p.u) && typeof p.i === 'string' && p.i.length >= 1 && p.i.length <= 200);
+      } catch (err) {
+        if (err instanceof CursorError) throw new SearchError('INVALID_CURSOR', 'invalid cursor');
+        throw err;
+      }
+    }
+    const rows = this.documents.browse(index, limit, after);
+    const more = rows.length > limit;
+    const page = more ? rows.slice(0, limit) : rows;
+    const last = page[page.length - 1];
+    return { items: page.map((r) => SearchService.view(r)), total: this.indexes.counts().get(index)?.documents ?? 0, nextCursor: more && last ? Cursor.encode({ u: Number(last.updated_at), i: last.id }) : null };
+  }
+
+  // ---- maintenance
+
+  /**
+   * FTS5 `optimize` (merges the b-trees of the shared full-text table, every index included) and a
+   * trigram vacuum of this index (its term rows rebuilt from its documents).
+   * @param {string} name
+   */
+  optimize(name) {
+    const analyzer = Analyzer.for(this.indexes.require(name).language);
+    const started = this.now();
+    const counts = this.db.transaction(() => { this.documents.optimizeFts(); return this.documents.rebuildTerms(name, analyzer); });
+    return { index: name, ...counts, durationMs: Math.max(0, this.now() - started) };
+  }
+
+  /** {@link optimize} for every index: one FTS5 merge, then the trigram vacuum of each index. The scheduled run. */
+  optimizeAll() {
+    const started = this.now();
+    const all = this.indexes.all();
+    this.db.transaction(() => {
+      this.documents.optimizeFts();
+      for (const row of all) this.documents.rebuildTerms(row.name, Analyzer.for(row.language));
+    });
+    return { indexes: all.length, durationMs: Math.max(0, this.now() - started) };
+  }
+
+  /**
+   * FTS5 `integrity-check`. The full-text table is shared by every index, so the answer is about all of them.
+   * @param {string} name
+   */
+  integrity(name) {
+    this.indexes.require(name);
+    return { index: name, ...this.documents.integrity() };
   }
 
   /** Result pages are ranked, so the cursor carries the position. @param {string} cursor */
@@ -209,6 +299,7 @@ export class SearchService {
     if (typeof d.title !== 'string' || !d.title.trim()) throw new SearchError('INVALID_DOCUMENT', `${at}.title is required`);
     const tags = [...new Set((d.tags ?? []).map((t) => String(t).trim()).filter(Boolean))];
     /** @type {[string, string][]} */ const attrRows = tags.map((t) => ['tags', t]);
+    /** @type {[string, number][]} */ const numRows = [];
     /** @type {Record<string, unknown>} */ const attrs = {};
     for (const [key, value] of Object.entries(d.attrs ?? {})) {
       if (!SearchService.ATTR_KEY.test(key) || key === 'tags') throw new SearchError('INVALID_DOCUMENT', `${at}.attrs key "${key}" is not allowed`);
@@ -216,6 +307,7 @@ export class SearchService {
       for (const v of values) {
         if (!['string', 'number', 'boolean'].includes(typeof v)) throw new SearchError('INVALID_DOCUMENT', `${at}.attrs.${key} must be a string, number, boolean or an array of strings`);
         attrRows.push([key, String(v)]);
+        if (typeof v === 'number' && Number.isFinite(v)) numRows.push([key, v]);
       }
       attrs[key] = value;
     }
@@ -223,7 +315,7 @@ export class SearchService {
     const doc = { id: d.id, title: d.title.trim(), body: (d.body ?? '').trim(), tags, attrs, url: d.url ?? null };
     const bytes = Buffer.byteLength(JSON.stringify(doc));
     if (bytes > this.options.maxDocBytes) throw new SearchError('DOCUMENT_TOO_LARGE', `${at} is ${bytes} bytes, limit ${this.options.maxDocBytes}`);
-    return { doc, attrRows };
+    return { doc, rows: { attrs: attrRows, nums: numRows } };
   }
 
   /** @param {string|undefined} l @returns {'none'|'tr'} */
@@ -245,18 +337,6 @@ export class SearchService {
     const out = [...new Set((keys ?? []).map((k) => k.trim()).filter(Boolean))];
     if (out.length > 20) throw new SearchError('INVALID_QUERY', 'at most 20 facets');
     for (const k of out) if (!SearchService.ATTR_KEY.test(k) && k !== 'tags') throw new SearchError('INVALID_QUERY', `facet "${k}" is not a valid attribute key`);
-    return out;
-  }
-
-  /** @param {Record<string, string[]>|undefined} filters */
-  static #filters(filters) {
-    /** @type {Record<string, string[]>} */ const out = {};
-    for (const [k, v] of Object.entries(filters ?? {})) {
-      if (!SearchService.ATTR_KEY.test(k) && k !== 'tags') throw new SearchError('INVALID_QUERY', `filter "${k}" is not a valid attribute key`);
-      const values = (Array.isArray(v) ? v : [v]).map(String).filter((x) => x !== '');
-      if (values.length > 50) throw new SearchError('INVALID_QUERY', `filter "${k}" has more than 50 values`);
-      if (values.length) out[k] = values;
-    }
     return out;
   }
 }

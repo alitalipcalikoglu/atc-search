@@ -20,7 +20,7 @@ export class ApiKeyAuth {
 
   /**
    * Route-level guard on role.
-   * @param {'read'|'write'} need
+   * @param {'read'|'write'|'admin'} need
    */
   static require(need) {
     return CoreApiKeyAuth.require(need, {

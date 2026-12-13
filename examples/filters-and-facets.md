@@ -4,7 +4,7 @@ Attributes and tags are exact-match keys. Filters narrow the result set; facets 
 
 ## Filters
 
-GET: `filter.<key>=v1,v2`. POST: `"filters": { "<key>": ["v1", "v2"] }`.
+GET: `filter.<key>=v1,v2`, or the parameter repeated. POST: `"filters": { "<key>": ["v1", "v2"] }`.
 
 ```bash
 scurl "$SEARCH/v1/indexes/products/search?q=elbise&filter.brand=Mavi&filter.color=red,blue&filter.inStock=true"
@@ -13,8 +13,16 @@ scurl "$SEARCH/v1/indexes/products/search?q=elbise&filter.brand=Mavi&filter.colo
 - Values within one key are **OR** (`red` or `blue`).
 - Keys are **AND** (brand Mavi *and* one of those colors *and* in stock).
 - Array attributes match if any element matches: `filter.sizes=M` finds every document that lists `M`.
-- Numbers and booleans are matched as strings: `filter.price=499`, `filter.inStock=true`. Ranges are not supported; bucket on the way in (`priceBand: "0-500"`).
+- Numbers and booleans are matched as strings: `filter.price=499`, `filter.inStock=true`. Number ranges (`filter.price=between:100,500`) are in [Numeric range filters](numeric-filters.md).
 - `filter.tags=yaz` filters by tag.
+- A single `filter.<key>` parameter is split on commas. To filter on a value that contains a comma, repeat the parameter: every occurrence is then one whole value.
+
+```bash
+# one parameter: size "M" or size "L"
+scurl "$SEARCH/v1/indexes/products/search?filter.size=M,L"
+# repeated: the value "M,L" or the value "XL"
+scurl "$SEARCH/v1/indexes/products/search?filter.size=M,L&filter.size=XL"
+```
 
 ## Facets
 

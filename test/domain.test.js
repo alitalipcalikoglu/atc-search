@@ -11,10 +11,10 @@ test('TextFold: case, diacritics, Turkish i', () => {
 });
 
 test('QueryParser: words, phrases, exclusions, prefix on the last word, safe against FTS syntax', () => {
-  assert.deepEqual(QueryParser.parse('Kırmızı elbise'), { match: '"kirmizi" AND "elbise"*', terms: [{ text: 'kirmizi', prefix: false }, { text: 'elbise', prefix: true }] });
+  assert.deepEqual(QueryParser.parse('Kırmızı elbise'), { match: '"kirmizi" AND "elbise"*', terms: [{ text: 'kirmizi', prefix: false }, { text: 'elbise', prefix: true }], corrected: null });
   assert.equal(QueryParser.parse('"yazlık elbise" pamuk -polyester').match, '"yazlik elbise" AND "pamuk" NOT "polyester"');
-  assert.equal(QueryParser.parse('a OR b NEAR(c) col:x ^*').match, '"a" AND "or" AND "b" AND "near c" AND "col x"*', 'operators are plain words; punctuation-joined input becomes a phrase; the last usable term gets the prefix');
-  assert.deepEqual(QueryParser.parse('  -  "" '), { match: '', terms: [] });
+  assert.equal(QueryParser.parse('a OR b NEAR(c) 10:30 ^*').match, '"a" AND "or" AND "b" AND "near c" AND "10 30"*', 'operators are plain words; punctuation-joined input becomes a phrase; the last usable term gets the prefix');
+  assert.deepEqual(QueryParser.parse('  -  "" '), { match: '', terms: [], corrected: null });
   assert.throws(() => QueryParser.parse('-pamuk'), (e) => e instanceof SearchError && e.code === 'INVALID_QUERY', 'an exclusion alone is refused: browse mode would return everything, the excluded included');
   assert.throws(() => QueryParser.parse('x'.repeat(501)), /500 characters/);
 });

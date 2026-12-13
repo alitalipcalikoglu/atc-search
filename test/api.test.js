@@ -39,7 +39,7 @@ test('API: info', async (t) => {
   const body = json(res);
   assert.deepEqual(
     { service: body.service, version: body.version, apiVersion: body.apiVersion, capabilities: body.capabilities },
-    { service: 'atc-search', version: SEARCH_VERSION, apiVersion: 'v1', capabilities: ['bm25-ranking', 'facets', 'highlights', 'suggestions', 'turkish-stemming'] },
+    { service: 'atc-search', version: SEARCH_VERSION, apiVersion: 'v1', capabilities: ['bm25-ranking', 'facets', 'highlights', 'suggestions', 'turkish-stemming', 'synonyms', 'stopwords', 'typo-tolerance', 'field-queries', 'numeric-filters', 'keyset-browse', 'fts-maintenance'] },
   );
   assert.equal(typeof body.schemaVersion, 'number');
   assert.equal(typeof body.serviceCore, 'string');
@@ -91,10 +91,10 @@ test('API: index lifecycle, bulk indexing, documents, search GET and POST, facet
   assert.equal((await app.inject({ method: 'DELETE', url: '/v1/indexes/products/documents/p4', headers: bearer(WRITE_KEY) })).statusCode, 204);
   assert.equal((await app.inject({ method: 'DELETE', url: '/v1/indexes/products/documents/p4', headers: bearer(WRITE_KEY) })).statusCode, 404);
   res = await app.inject({ url: '/v1/stats', headers: bearer(READ_KEY) });
-  assert.deepEqual([json(res).indexes, json(res).documents, json(res).searchesSinceStart, json(res).items[0].name], [1, 3, 4, 'products']);
+  assert.deepEqual([json(res).indexes, json(res).documents, json(res).searchesSinceStart, json(res).items[0].name, json(res).nextCursor], [1, 3, 2, 'products', null], 'browsing is not a search');
   const metrics = await app.inject({ url: '/metrics', headers: bearer(READ_KEY) });
   assert.match(metrics.body, /search_documents\{index="products"\} 3\n/);
-  assert.match(metrics.body, /search_queries_total\{index="products"\} 4\n/);
+  assert.match(metrics.body, /search_queries_total\{index="products"\} 2\n/);
   assert.deepEqual(json(await app.inject({ method: 'POST', url: '/v1/indexes/products/clear', headers: { ...bearer(WRITE_KEY), 'content-type': 'application/json' } })), { removed: 3 });
   assert.equal((await app.inject({ method: 'DELETE', url: '/v1/indexes/products', headers: bearer(WRITE_KEY) })).statusCode, 204);
   assert.equal((await app.inject({ url: '/v1/indexes/products', headers: bearer(READ_KEY) })).statusCode, 404);

@@ -1,6 +1,6 @@
 # atc-search
 
-Full-text search over your own data, without an external engine: named indexes, bulk-indexed documents, BM25-ranked queries with field weights, attribute filters and facet counts, highlighted results in the original spelling, type-ahead suggestions. Case, diacritics and the Turkish dotted/dotless i are folded, so `kirmizi` finds `Kırmızı`. HTTP only.
+Full-text search over your own data, without an external engine: named indexes, bulk-indexed documents, BM25-ranked queries with field weights and field queries, synonyms, stop-words and opt-in typo correction, attribute filters with numeric ranges and facet counts, highlighted results in the original spelling, type-ahead suggestions. Case, diacritics and the Turkish dotted/dotless i are folded, so `kirmizi` finds `Kırmızı`. HTTP only.
 
 Runtime dependencies: `fastify`, `@fastify/rate-limit`. Storage and search are SQLite with FTS5 via `node:sqlite` (built into Node 22.13+). The folder is self-contained: copy it to any host with Node 22 and run.
 
@@ -38,7 +38,8 @@ npm run typecheck
 
 - **An index** (`products`, `articles`) holds documents and carries ranking `weights` for `title`, `body` and `tags` plus a list of `facets` keys that UIs offer as filter groups.
 - **A document** is `{ id, title, body?, tags?, attrs?, url? }`. Title, body and tags are searched; tags and every scalar in `attrs` (array elements included) are exact-match keys for filters and facets. Documents are upserted in batches of up to `MAX_BATCH`, each request one transaction.
-- **A search** takes words (AND), `"phrases"` and `-exclusions` (a query of exclusions only is `400 INVALID_QUERY`: there is nothing to exclude from); the last word matches as a prefix so results appear while typing. Ranking is weighted BM25, ties newest first; `sort=newest|oldest` and an empty query browse. Filters are AND across keys and OR within a key; facets count values over the matched set.
+- **A search** takes words (AND), `"phrases"`, `-exclusions` and field queries (`title:foo`, `body:"bar baz"`, `-tags:x`; another field name is `400 INVALID_QUERY`, and so is a query of exclusions only: there is nothing to exclude from); the last word matches as a prefix so results appear while typing. Ranking is weighted BM25, ties newest first; `sort=newest|oldest` and an empty query browse. Filters are AND across keys and OR within a key; `gte:`, `lte:`, `gt:`, `lt:` and `between:` values are numeric ranges on number attributes. Facets count values over the matched set.
+- **Vocabulary per index**: synonym groups (a query word matches every entry of its groups) and stop-words (dropped from queries unless nothing else is left), both applied at query time, at most 1 000 entries each. **Typo correction** (`typo=true`, or the index's `typoTolerance`) replaces a query word the index does not hold with its closest indexed terms (trigram Dice >= 0.6, at most 3) and reports `corrected: { from, to }`.
 - **Folding**: text is indexed and matched after lower-casing, removing diacritics and unifying `ı/İ/i`; highlights mark the original text and are HTML-escaped around `<mark>`.
 - **Keys** are `id:secret[:role[:indexes]]`: the platform roles `read` / `write` / `readwrite` (default) / `admin` (does everything `readwrite` does); an index scope hides and protects every other index. A key without the role gets `403 FORBIDDEN` before the body is validated.
 
@@ -59,20 +60,24 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | GET | `/health`, `/ready`, `/v1/info` | none | Liveness; readiness (database, cached 10 s); service identity (version, API version, capabilities, schema version, service-core version). |
 | POST | `/v1/indexes` | write | `{ name, description?, weights?, facets?, language? }` → `201 { index }`. `language: "tr"` stems Turkish suffixes. |
 | GET | `/v1/indexes`, `/v1/indexes/:name` | read | Visible indexes with document counts; one index. |
-| PATCH / DELETE | `/v1/indexes/:name` | write | `{ description?, weights?, facets?, language? }` (a new language reindexes in place); delete with its documents. |
+| PATCH / DELETE | `/v1/indexes/:name` | write | `{ description?, weights?, facets?, language?, typoTolerance? }` (a new language reindexes in place); delete with its documents. |
+| PUT | `/v1/indexes/:name/synonyms` | write | `{ groups: [["tv", "televizyon"], ...] }` replaces the synonym groups (≤ 1 000, else `413 BATCH_TOO_LARGE`) → `{ index }`. |
+| PUT | `/v1/indexes/:name/stopwords` | write | `{ words: ["ve", ...] }` replaces the stop-words (≤ 1 000, else `413`) → `{ index }`. |
+| POST | `/v1/indexes/:name/optimize` | admin | FTS5 `optimize` (the full-text table is shared, so every index) plus this index's trigram vacuum → `{ index, terms, trigrams, durationMs }`. |
+| GET | `/v1/indexes/:name/integrity` | admin | FTS5 `integrity-check` → `{ index, status: ok\|corrupted, message }`. |
 | POST | `/v1/indexes/:name/clear` | write | Remove every document, keep the index → `{ removed }`. |
 | PUT | `/v1/indexes/:name/documents` | write | `{ documents: [...] }` upsert → `{ created, updated }`. |
-| GET | `/v1/indexes/:name/documents` | read | Browse newest first (`limit`, `cursor`). |
+| GET | `/v1/indexes/:name/documents` | read | Browse newest first, keyset-paged over `(updatedAt, id)` (`limit`, `cursor`), no depth limit. |
 | GET / DELETE | `/v1/indexes/:name/documents/:id` | read / write | One document; delete. |
-| GET | `/v1/indexes/:name/search` | read | `q`, `limit`, `cursor`, `highlight`, `facets=a,b`, `sort`, `filter.<key>=v1,v2` (comma-separated; a value that itself contains a comma needs the POST form). |
-| POST | `/v1/indexes/:name/search` | read | `{ q?, filters?, facets?, limit?, cursor?, highlight?, sort? }`, same result: `{ total, items, nextCursor, facets, query }`. |
+| GET | `/v1/indexes/:name/search` | read | `q`, `limit`, `cursor`, `highlight`, `typo`, `facets=a,b`, `sort`, `filter.<key>=v1,v2` (one parameter is comma-split; repeat it, `filter.size=M,L&filter.size=XL`, to pass whole values), `filter.<key>=gte:10` / `between:10,20` ranges. |
+| POST | `/v1/indexes/:name/search` | read | `{ q?, filters?, facets?, limit?, cursor?, highlight?, typo?, sort? }`, same result: `{ total, items, nextCursor, facets, query, corrected }`. |
 | GET | `/v1/indexes/:name/suggest` | read | `q`, `limit` → titles that start with the typed words. |
 | POST | `/v1/sync/content/:namespace` | write | Mirror the newest published atc-content release of a namespace into `content-<namespace>`. |
 | POST | `/v1/hooks/webhook-out` | none (signed) | Release events from atc-webhook-out trigger the same sync. |
-| GET | `/v1/stats` | read | Indexes, documents, searches since start, database size. |
+| GET | `/v1/stats` | read | Indexes, documents, searches since start, database size, content sync state per index. |
 | GET | `/metrics` | read | Prometheus text. |
 
-Error codes: `VALIDATION_FAILED`, `INVALID_DOCUMENT`, `INVALID_QUERY`, `INVALID_CURSOR` (400); `UNAUTHORIZED`, `INVALID_SIGNATURE` (401); `FORBIDDEN` (403); `INDEX_NOT_FOUND`, `DOCUMENT_NOT_FOUND`, `NAMESPACE_NOT_FOUND`, `NOT_FOUND` (404); `INDEX_EXISTS`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `BATCH_TOO_LARGE`, `DOCUMENT_TOO_LARGE` (413); `RATE_LIMITED` (429); `UPSTREAM_FAILED` (502); `SYNC_DISABLED`, `HOOK_DISABLED` (503). Full contract: [openapi.yaml](openapi.yaml).
+Error codes: `VALIDATION_FAILED`, `INVALID_JSON`, `INVALID_DOCUMENT`, `INVALID_QUERY`, `INVALID_CURSOR` (400); `UNAUTHORIZED`, `INVALID_SIGNATURE` (401); `FORBIDDEN` (403); `INDEX_NOT_FOUND`, `DOCUMENT_NOT_FOUND`, `NAMESPACE_NOT_FOUND`, `NOT_FOUND` (404); `INDEX_EXISTS`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `BATCH_TOO_LARGE`, `DOCUMENT_TOO_LARGE` (413); `RATE_LIMITED` (429); `UPSTREAM_FAILED` (502); `SYNC_DISABLED`, `HOOK_DISABLED` (503). Full contract: [openapi.yaml](openapi.yaml).
 
 ### Index and search in two calls
 
@@ -84,7 +89,7 @@ curl -s "http://localhost:3010/v1/indexes/products/search?q=kirmizi&highlight=tr
 
 ## Conventions
 
-- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Search results use the same shape (`items` are the hits) plus `total`, `facets` and `query`; their `nextCursor` encodes an offset into the ranked result and ends at `MAX_OFFSET` (default 10 000) hits, a documented exception to keyset paging, since a ranked result has no natural key order; the index list and suggestions are complete lists (`nextCursor: null`). Document ids are the caller's own natural keys.
+- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Search results use the same shape (`items` are the hits) plus `total`, `facets` and `query`; their `nextCursor` encodes an offset into the ranked result and ends at `MAX_OFFSET` (default 10 000) hits, a documented exception to keyset paging, since a ranked result has no natural key order. Browsing an index (`GET /documents`) is keyset-paged over `(updatedAt, id)` with no depth limit; use it to walk a whole index. The index list, stats and suggestions are complete lists (`nextCursor: null`). Document ids are the caller's own natural keys.
 - Index creation, index clear and content sync honour `Idempotency-Key`: a repeat with the same key (per API key and caller — the console's `X-Actor` counts — for 24 h) replays the first 2xx answer with `Idempotent-Replayed: true`; another body is `409 IDEMPOTENCY_MISMATCH`.
 
 ## Examples
@@ -95,12 +100,17 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md),
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `SEARCH_API_KEYS`.
 
+| Variable | Default | Meaning |
+|---|---|---|
+| `FTS_OPTIMIZE_HOURS` | `0` (off) | Every this many hours (1-720) run FTS5 `optimize` and rebuild every index's typo-correction term rows. Synchronous: it holds the database while it runs. |
+
 Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`; `30s` and the other duration forms are accepted) is how long the audit backlog may keep being delivered after SIGTERM. The force-exit budget is 5 000 + `CONTENT_TIMEOUT_MS` + `AUDIT_DRAIN_MS` + 5 000 = 25 000 ms by default; PM2's `kill_timeout` (30 000) must stay above it, see [docs/READINESS.md](docs/READINESS.md).
 
 ## Security notes
 
 - API keys compared in constant time; per-key rate limit; read/write roles checked before body validation; index scoping on every endpoint that names an index, including listings and stats.
-- User queries are tokenised and quoted before reaching FTS5: no operator, column filter or wildcard from the input runs as syntax.
+- User queries are tokenised and quoted before reaching FTS5: no operator or wildcard from the input runs as syntax; column filters are only the three known fields (`title`, `body`, `tags`), written by the parser, any other name is refused. Synonyms and stop-words are folded and quoted the same way.
+- Content sync: the atc-content body is read with a byte cap, its shape and release number are validated before use, and an id that would pass 200 characters fails the sync instead of being truncated.
 - Highlights are HTML-escaped; only the `<mark>` tags are markup.
 - Documents are bounded (`MAX_DOC_BYTES`, `MAX_ATTRS`), batches bounded (`MAX_BATCH`), pages and paging depth bounded (`MAX_PAGE`, `MAX_OFFSET`), bodies capped (`BODY_LIMIT`); unknown fields rejected.
 - `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` on every response; container runs as the unprivileged `node` user.
@@ -116,13 +126,16 @@ Class-based; dependencies are injected through constructors, `src/application.js
 | `Database` | `src/db.js` | SQLite connection, FTS5 table, migrations, transactions |
 | `IndexStore`, `DocumentStore` | `src/store/` | Index definitions; documents with their full-text and attribute rows, search SQL |
 | `SearchService` | `src/domain/search-service.js` | Index lifecycle, document validation, batch upsert, search, facets, suggestions |
-| `QueryParser`, `TextFold`, `Highlighter` | `src/domain/` | Safe FTS5 expressions, folding, marks and snippets |
+| `QueryParser`, `TextFold`, `Highlighter` | `src/domain/` | Safe FTS5 expressions (field queries, synonyms, stop-words, typo correction), folding, marks and snippets |
+| `Vocabulary`, `Terms`, `Filters` | `src/domain/` | Synonym and stop-word lists; terms, trigrams and Dice similarity; equality and numeric range filters |
+| `ContentSync` | `src/sync/content-sync.js` | Mirror of atc-content releases, release ordering, sync state |
+| `OptimizeScheduler` | `src/workers/optimize-scheduler.js` | Scheduled FTS optimize and trigram vacuum (`FTS_OPTIMIZE_HOURS`) |
 | `SearchApi`, `ApiKeyAuth`, `Schemas`, `Views` | `src/http/` | Fastify routes, roles and scopes, shapes |
 
 ## Out of scope by design
 
-- Typo tolerance / fuzzy matching: prefix matching covers the type-ahead case; add a synonyms pass on your side if needed.
-- Numeric ranges and geo: bucket values into strings when indexing (`priceBand`, `city`).
+- Fuzzy matching beyond one correction pass: typo correction looks at whole query words with no hit (trigram similarity, at most three alternatives); it does not rank near-misses inside a result, and words shorter than three letters are never corrected.
+- Geo and date ranges: numeric ranges cover numbers; index dates as epoch numbers to range over them; bucket places into strings (`city`).
 - Per-document permissions: use one index per audience, or filter by an `audience` attribute from a trusted backend.
 - Stemming beyond Turkish, and dictionary-based stemming: the `tr` analyzer is rule-based (case, possessive and plural suffixes, with a vowel-harmony check as far as folded text allows) and approximate; other languages use folding and prefix matching.
 - Mirrors of services other than atc-content: other data is pushed by its owner through `PUT /documents`.

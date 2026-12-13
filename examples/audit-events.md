@@ -22,6 +22,11 @@ One event per completed write request, `outcome: "success"` for 2xx, `outcome: "
 | `atc-search.content.sync` | `POST /v1/sync/content/:namespace` |
 | `atc-search.documents.upsert` | `PUT /v1/indexes/:name/documents` |
 | `atc-search.document.delete` | `DELETE /v1/indexes/:name/documents/:id` |
+| `atc-search.synonyms.update` | `PUT /v1/indexes/:name/synonyms` (meta: group count) |
+| `atc-search.stopwords.update` | `PUT /v1/indexes/:name/stopwords` (meta: word count) |
+| `atc-search.index.optimize` | `POST /v1/indexes/:name/optimize` (meta: terms, durationMs) |
+| `atc-search.index.integrity_check` | `GET /v1/indexes/:name/integrity` (meta: status); a read, audited because it is an operator action |
+| `atc-search.fts.optimize` | the scheduled optimize (`FTS_OPTIMIZE_HOURS`), actor `{ type: "system", id: "optimize-scheduler" }` |
 
 ## Event shape
 

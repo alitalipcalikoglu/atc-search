@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { Signer } from '@atc-web/atc-service-core/http';
 import { SearchError } from '../src/domain/errors.js';
 import { ContentSync } from '../src/sync/content-sync.js';
-import { testService } from './helpers.js';
+import { READ_KEY, bearer, buildApp, testService } from './helpers.js';
 
 const SECRET = 's'.repeat(40);
 /** A stand-in for atc-content: releases of namespace "shop". */
@@ -18,7 +18,7 @@ function content() {
     asked.push(`${u.pathname}${u.search} ${new Headers(init?.headers).get('authorization')}`);
     if (u.pathname === '/v1/namespaces/shop/releases') return Response.json({ items: [{ number: 2 }], nextBefore: null });
     const m = /^\/v1\/namespaces\/shop\/releases\/(\d+)$/.exec(u.pathname);
-    if (m && /** @type {any} */ (releases)[m[1]]) return Response.json({ release: { number: Number(m[1]), content: { defaultLocale: 'tr', locales: [], ...(/** @type {any} */ (releases)[m[1]]) } } });
+    if (m && /** @type {any} */ (releases)[m[1]]) return Response.json({ release: { number: Number(m[1]), createdAt: '2026-09-17T09:58:00.000Z', content: { defaultLocale: 'tr', locales: [], ...(/** @type {any} */ (releases)[m[1]]) } } });
     return Response.json({ error: { code: 'NAMESPACE_NOT_FOUND', message: 'no such namespace' } }, { status: 404 });
   });
   return { asked, fetchImpl };
@@ -81,4 +81,58 @@ test('content sync: concurrent syncs of one namespace never interleave and an ol
   await assert.rejects(strict.sync('other', 8), (e) => e instanceof SearchError && e.code === 'UPSTREAM_FAILED' && /cap/.test(e.message), 'declared length over the cap');
   await assert.rejects(strict.sync('other', 9), (e) => e instanceof SearchError && e.code === 'UPSTREAM_FAILED' && /cap/.test(e.message), 'streamed body over the cap');
   assert.equal(service.indexes.get('content-other'), undefined, 'nothing was indexed');
+});
+
+test('content sync: the mirrored release, its time and the lag from publication are recorded on the index; ordering uses them, not the description', async () => {
+  const { service } = testService();
+  const target = { url: 'http://content.test', apiKey: 'k'.repeat(40), timeoutMs: 1000, prefix: 'content-', language: /** @type {'none'} */ ('none') };
+  const sync = new ContentSync({ service, target, hookSecret: null, fetch: content().fetchImpl });
+  await sync.sync('shop', 2);
+  const row = /** @type {import('../src/types.js').IndexRow} */ (service.indexes.get('content-shop'));
+  assert.equal(row.sync_release, 2);
+  assert.equal(row.sync_published_at, Date.parse('2026-09-17T09:58:00.000Z'));
+  assert.ok(Number(row.synced_at) > Number(row.sync_published_at));
+  service.updateIndex('content-shop', { description: 'renamed by an operator' });
+  const older = await sync.sync('shop', 1);
+  assert.equal(older.skipped, true, 'a description edit does not reopen the index to older releases');
+  assert.equal(service.indexes.get('content-shop')?.sync_release, 2);
+});
+
+test('content sync: a key whose id would pass 200 characters, or a release number that is not a positive integer, is UPSTREAM_FAILED (no silent truncation)', async () => {
+  const { service } = testService();
+  const target = { url: 'http://content.test', apiKey: 'k'.repeat(40), timeoutMs: 1000, prefix: 'content-', language: /** @type {'none'} */ ('none') };
+  const odd = /** @type {typeof fetch} */ (async (url) => {
+    const u = new URL(String(url));
+    if (u.pathname === '/v1/namespaces/long/releases/1') return Response.json({ release: { number: 1, content: { keys: { ['k'.repeat(198)]: { values: { tr: 'metin' } } } } } });
+    if (u.pathname === '/v1/namespaces/weird/releases') return Response.json({ items: [{ number: '3/../../admin' }] });
+    if (u.pathname === '/v1/namespaces/zero/releases') return Response.json({ items: [{ number: 0 }] });
+    return Response.json({ items: [] });
+  });
+  const sync = new ContentSync({ service, target, hookSecret: null, fetch: odd });
+  await assert.rejects(sync.sync('long', 1), (e) => e instanceof SearchError && e.code === 'UPSTREAM_FAILED' && /over 200/.test(e.message));
+  await assert.rejects(sync.sync('weird'), (e) => e instanceof SearchError && e.code === 'UPSTREAM_FAILED' && /positive integer/.test(e.message), 'never put into the next request path');
+  await assert.rejects(sync.sync('zero'), (e) => e instanceof SearchError && e.code === 'UPSTREAM_FAILED');
+  await assert.rejects(sync.sync('empty'), (e) => e instanceof SearchError && e.code === 'INVALID_QUERY' && /no published release/.test(e.message));
+  assert.equal(service.indexes.get('content-long'), undefined);
+});
+
+test('API: GET index, /v1/stats and /metrics expose the sync state and lag of content-synced indexes only', async (t) => {
+  const { app, service } = await buildApp();
+  t.after(() => app.close());
+  service.createIndex({ name: 'products' }, 'console');
+  service.replaceIndex('content-shop', [{ id: 'tr:a', title: 'Sepet' }], 'atc-content', { description: 'Published content of "shop", release 4 (atc-content)', facets: ['locale'], language: 'none' }, { release: 4, publishedAt: Date.parse('2026-09-17T09:59:30.000Z') });
+  let res = await app.inject({ url: '/v1/indexes/content-shop', headers: bearer(READ_KEY) });
+  const sync = JSON.parse(res.body).index.sync;
+  assert.equal(sync.release, 4);
+  assert.equal(typeof sync.syncedAt, 'string');
+  assert.equal(sync.lagSeconds, Math.round((Date.parse(sync.syncedAt) - Date.parse('2026-09-17T09:59:30.000Z')) / 1000));
+  res = await app.inject({ url: '/v1/stats', headers: bearer(READ_KEY) });
+  const items = JSON.parse(res.body).items;
+  assert.deepEqual(items.map((/** @type {any} */ i) => [i.name, i.sync?.release ?? null]), [['content-shop', 4], ['products', null]]);
+  const metrics = (await app.inject({ url: '/metrics', headers: bearer(READ_KEY) })).body;
+  assert.match(metrics, new RegExp(`search_sync_lag_seconds\\{index="content-shop"\\} ${sync.lagSeconds}\\n`));
+  assert.doesNotMatch(metrics, /search_sync_lag_seconds\{index="products"\}/);
+  service.replaceIndex('content-shop', [], 'atc-content', { description: 'x', facets: [], language: 'none' }, { release: 5, publishedAt: null });
+  res = await app.inject({ url: '/v1/indexes/content-shop', headers: bearer(READ_KEY) });
+  assert.deepEqual([JSON.parse(res.body).index.sync.release, JSON.parse(res.body).index.sync.lagSeconds], [5, null], 'no publication time upstream: lag unknown');
 });

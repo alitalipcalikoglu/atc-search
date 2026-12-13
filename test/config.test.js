@@ -5,9 +5,11 @@ import { testEnv } from './helpers.js';
 
 test('Config: defaults, key roles and index scopes', () => {
   const c = Config.fromEnv(testEnv());
-  assert.deepEqual(c.apiKeys.map((k) => [k.id, k.role, k.indexes]), [['console', 'readwrite', null], ['site', 'read', null], ['indexer', 'write', null], ['shop', 'readwrite', ['products', 'docs']]]);
+  assert.deepEqual(c.apiKeys.map((k) => [k.id, k.role, k.indexes]), [['console', 'readwrite', null], ['site', 'read', null], ['indexer', 'write', null], ['shop', 'readwrite', ['products', 'docs']], ['ops', 'admin', null]]);
   assert.deepEqual([c.maxBatch, c.maxDocBytes, c.maxPage, c.maxOffset, c.maxFacetValues, c.bodyLimit], [5, 65_536, 100, 10_000, 20, 8_388_608]);
   assert.ok(Object.isFrozen(c));
+  assert.equal(c.ftsOptimizeHours, 0, 'scheduled optimize is off by default');
+  assert.equal(Config.fromEnv(testEnv({ FTS_OPTIMIZE_HOURS: '24' })).ftsOptimizeHours, 24);
 });
 
 test('Config: rejects bad input', () => {
@@ -21,4 +23,7 @@ test('Config: rejects bad input', () => {
   bad({ SEARCH_API_KEYS: `a:${'a'.repeat(40)}:read:Bad Index` }, /invalid index/);
   bad({ MAX_BATCH: '0' }, />= 1/);
   bad({ TLS_CERT_PATH: '/x.pem' }, /must be set together/);
+  bad({ FTS_OPTIMIZE_HOURS: '-1' }, /FTS_OPTIMIZE_HOURS/);
+  bad({ FTS_OPTIMIZE_HOURS: '721' }, /FTS_OPTIMIZE_HOURS/);
+  bad({ FTS_OPTIMIZE_HOURS: '1.5' }, /FTS_OPTIMIZE_HOURS/);
 });

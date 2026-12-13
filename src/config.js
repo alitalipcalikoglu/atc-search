@@ -33,6 +33,7 @@ export class Config {
     this.maxPage = v.maxPage;
     this.maxOffset = v.maxOffset;
     this.maxFacetValues = v.maxFacetValues;
+    this.ftsOptimizeHours = v.ftsOptimizeHours;
     this.contentSync = v.contentSync;
     this.syncHookSecret = v.syncHookSecret;
     Object.freeze(this);
@@ -102,6 +103,7 @@ export class Config {
       maxPage: r.integer('MAX_PAGE', 100, { min: 1, max: 1_000 }),
       maxOffset: r.integer('MAX_OFFSET', 10_000, { min: 0 }),
       maxFacetValues: r.integer('MAX_FACET_VALUES', 20, { min: 1, max: 200 }),
+      ftsOptimizeHours: r.integer('FTS_OPTIMIZE_HOURS', 0, { min: 0, max: 720 }),
       contentSync: Config.#contentSync(r),
       syncHookSecret: Config.#hookSecret(r.optional('SYNC_HOOK_SECRET')),
     });

@@ -9,6 +9,7 @@ export const RW_KEY = 'k'.repeat(40);
 export const READ_KEY = 'r'.repeat(40);
 export const WRITE_KEY = 'w'.repeat(40);
 export const SHOP_KEY = 'p'.repeat(40);
+export const ADMIN_KEY = 'a'.repeat(40);
 
 /** @param {Record<string, string>} [overrides] */
 export function testEnv(overrides = {}) {
@@ -16,7 +17,7 @@ export function testEnv(overrides = {}) {
     PORT: '0',
     ALLOW_EPHEMERAL_PORT: 'true',
     ALLOW_INSECURE_URLS: 'true',
-    SEARCH_API_KEYS: `console:${RW_KEY},site:${READ_KEY}:read,indexer:${WRITE_KEY}:write,shop:${SHOP_KEY}:readwrite:products+docs`,
+    SEARCH_API_KEYS: `console:${RW_KEY},site:${READ_KEY}:read,indexer:${WRITE_KEY}:write,shop:${SHOP_KEY}:readwrite:products+docs,ops:${ADMIN_KEY}:admin`,
     DB_PATH: ':memory:',
     LOG_LEVEL: 'silent',
     MAX_BATCH: '5',

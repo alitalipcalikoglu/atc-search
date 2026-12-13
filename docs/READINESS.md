@@ -55,7 +55,7 @@ Engine: SQLite via `node:sqlite`'s `DatabaseSync` (`src/db.js`), WAL journal mod
 NORMAL`, `busy_timeout = 5000`, foreign keys on. File location: `DB_PATH`, default
 `./data/search.db` (Docker: `/data/search.db`).
 
-Schema (2 migrations: v1 the tables below, v2 the per-index `language` column):
+Schema (3 migrations: v1 the tables below, v2 the per-index `language` column, v3 vocabulary, sync state, term/trigram and numeric attribute tables, keyset index):
 - `indexes` — one row per named index: `name` (PK), `description`, `weights` (JSON, per-field BM25
   weights), `facets` (JSON array of facetable attribute keys), `created_by`, `created_at`,
   `updated_at`.
@@ -71,6 +71,18 @@ Schema (2 migrations: v1 the tables below, v2 the per-index `language` column):
   `doc_rowid` (FK, `ON DELETE CASCADE`), `index_name`, `key`, `value`; indexes
   `document_attrs_lookup(index_name, key, value, doc_rowid)` (filters/facets) and
   `document_attrs_doc(doc_rowid)` (cleanup on delete).
+- v3 columns on `indexes`: `synonyms` (JSON groups), `stopwords` (JSON words), `typo_tolerance`
+  (0/1), `sync_release`, `synced_at`, `sync_published_at` (content mirror state; backfilled from the
+  description earlier syncs wrote).
+- `index_terms(index_name, term, docs)` and `index_trigrams(index_name, gram, term)` — the analyzed
+  vocabulary of each index with document counts, and the padded trigrams of every term (typo
+  correction). Written by `DocumentStore` with the documents (a term whose count reaches 0 is deleted,
+  its trigrams follow by `ON DELETE CASCADE`); backfilled by v3 from `fts5vocab`; rebuilt by
+  `POST /v1/indexes/:name/optimize` and the scheduled optimize.
+- `document_attrs_num(doc_rowid, index_name, key, value REAL)` — number attribute values (array
+  elements included) for range filters; index `document_attrs_num_doc(doc_rowid, key, value)`;
+  backfilled by v3 from `documents.attrs`.
+- Index `documents_index_keyset(index_name, updated_at DESC, id DESC)` — keyset browse.
 
 Migration mechanism: identical pattern to the other three services — `Database.MIGRATIONS` array
 gated by `PRAGMA user_version`, one transaction per block; a database with data is snapshotted before
@@ -78,10 +90,11 @@ the first pending one. No down-migration mechanism.
 
 **No retention or cleanup job exists in this service** — unlike `atc-flags` (`Maintenance`, hourly
 history purge), `atc-shortlink` (`Maintenance`, hourly click purge) and `atc-ratelimit` (`CleanupWorker`,
-counters/overrides/decisions purge), `atc-search` has no `maintenance.js` or `worker.js` at all (checked:
-neither file exists, and `Application` in `src/application.js` starts nothing periodic beyond the
-HTTP server itself). Every document indexed stays until explicitly deleted or its index is cleared/
-removed — there is no automatic size or age-based eviction.
+counters/overrides/decisions purge). Every document indexed stays until explicitly deleted or its index
+is cleared/removed — there is no automatic size or age-based eviction. The one periodic job is the
+optional `OptimizeScheduler` (`src/workers/optimize-scheduler.js`, `FTS_OPTIMIZE_HOURS`, default 0 =
+off): FTS5 `optimize` plus a rebuild of every index's term/trigram rows, one synchronous transaction,
+logged and forwarded to audit as `atc-search.fts.optimize`. It deletes no documents.
 
 ## Health endpoint
 `GET /health` returns `{ status: 'ok' }` unconditionally, no I/O, cannot be slow or fail while the
@@ -98,7 +111,9 @@ no mutation, no discarded work, safe to poll at any interval.
 this.app.close()` (drain in-flight requests, a content hook included) → `await this.audit.drain({ timeoutMs:
 AUDIT_DRAIN_MS })` (keeps delivering the buffered audit events with backoff until the buffer is empty or
 the budget is spent) → `await this.audit.close()` (one last request per pending batch, no backoff; what
-still fails is lost and logged once) → `this.db.close()` — no maintenance worker to stop first. The
+still fails is lost and logged once) → `this.db.close()`. Right after `app.close()` the
+`OptimizeScheduler` timer is cleared; its run is synchronous SQLite work that never overlaps a request
+or a shutdown step, so there is nothing in flight to wait for and the budget is unchanged. The
 force-exit timer is derived, not fixed: `Config.forceExitMs` = 5 000 (request drain) + `CONTENT_TIMEOUT_MS`
 (10 000, the release fetch a hook may wait on) + `AUDIT_DRAIN_MS` (5 000) + 5 000 margin = 25 000 ms by
 default. `unhandledRejection` routes through the same graceful path and exits 1; `uncaughtException`

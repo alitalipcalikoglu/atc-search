@@ -5,6 +5,7 @@ import { AuditClient } from '@atc-web/atc-service-core/audit';
 import { createErrorHandler, jsonParser, registerInfo, registerOpenApi, registerProbes, registerRequestContext, requestOptions } from '@atc-web/atc-service-core/fastify';
 import { Idempotency } from '@atc-web/atc-service-core/idempotency';
 import { SearchError } from '../domain/errors.js';
+import { Filters } from '../domain/filters.js';
 import { ApiKeyAuth } from './api-key-auth.js';
 import { Schemas } from './schemas.js';
 import { Views } from './views.js';
@@ -14,7 +15,7 @@ import { AuditMetrics } from '../audit-metrics.js';
 /** @typedef {import('fastify').FastifyInstance} FastifyInstance */
 /** @typedef {import('fastify').FastifyRequest} FastifyRequest */
 
-/** HTTP surface: index management and indexing (write role), search and suggestions (read role). */
+/** HTTP surface: index management and indexing (write role), search and suggestions (read role), FTS maintenance (admin role). */
 export class SearchApi {
   static READY_CACHE_MS = 10_000;
 
@@ -72,7 +73,7 @@ export class SearchApi {
     registerInfo(app, {
       service: 'atc-search',
       version: this.version,
-      capabilities: ['bm25-ranking', 'facets', 'highlights', 'suggestions', 'turkish-stemming', ...(this.contentSync ? ['content-sync'] : [])],
+      capabilities: ['bm25-ranking', 'facets', 'highlights', 'suggestions', 'turkish-stemming', 'synonyms', 'stopwords', 'typo-tolerance', 'field-queries', 'numeric-filters', 'keyset-browse', 'fts-maintenance', ...(this.contentSync ? ['content-sync'] : [])],
       schemaVersion: this.db.schemaVersion,
     });
     await app.register((hooks) => this.#registerHooks(hooks));
@@ -94,6 +95,7 @@ export class SearchApi {
     const s = this.service;
     const read = { preValidation: ApiKeyAuth.require('read') };
     const write = { preValidation: ApiKeyAuth.require('write') };
+    const admin = { preValidation: ApiKeyAuth.require('admin') };
     const name = (/** @type {FastifyRequest} */ r) => { const n = /** @type {{ name: string }} */ (r.params).name; ApiKeyAuth.assertIndex(r.apiKey, n); return n; };
     const docId = (/** @type {FastifyRequest} */ r) => /** @type {{ id: string }} */ (r.params).id;
     const query = (/** @type {FastifyRequest} */ r) => /** @type {Record<string, string|undefined>} */ (r.query);
@@ -112,24 +114,27 @@ export class SearchApi {
     api.get('/indexes/:name', { ...read, schema: { params: Schemas.nameParams } }, async (request) => ({ index: view(s.getIndex(name(request)), this.indexes.counts()) }));
     api.patch('/indexes/:name', { config: { audit: AuditClient.route('atc-search.index.update', (r) => ({ type: 'index', id: /** @type {any} */ (r.params).name }), (r) => ({ patch: r.body })) }, ...write, schema: { params: Schemas.nameParams, body: Schemas.patchIndex } }, async (request) => ({ index: view(s.updateIndex(name(request), /** @type {any} */ (request.body)), this.indexes.counts()) }));
     api.delete('/indexes/:name', { config: { audit: AuditClient.route('atc-search.index.delete', (r) => ({ type: 'index', id: /** @type {any} */ (r.params).name })) }, ...write, schema: { params: Schemas.nameParams } }, async (request, reply) => { s.removeIndex(name(request)); return reply.code(204).send(); });
+    api.put('/indexes/:name/synonyms', { config: { audit: AuditClient.route('atc-search.synonyms.update', (r) => ({ type: 'index', id: /** @type {any} */ (r.params).name }), (_r, b) => ({ groups: b?.index?.synonyms?.length })) }, ...write, schema: { params: Schemas.nameParams, body: Schemas.synonyms } }, async (request) => ({ index: view(s.setSynonyms(name(request), /** @type {{ groups: unknown }} */ (request.body).groups), this.indexes.counts()) }));
+    api.put('/indexes/:name/stopwords', { config: { audit: AuditClient.route('atc-search.stopwords.update', (r) => ({ type: 'index', id: /** @type {any} */ (r.params).name }), (_r, b) => ({ words: b?.index?.stopwords?.length })) }, ...write, schema: { params: Schemas.nameParams, body: Schemas.stopwords } }, async (request) => ({ index: view(s.setStopwords(name(request), /** @type {{ words: unknown }} */ (request.body).words), this.indexes.counts()) }));
+    // ---- maintenance (admin): the full-text table is shared by every index, see SearchService.optimize
+    api.post('/indexes/:name/optimize', { config: { audit: AuditClient.route('atc-search.index.optimize', (r) => ({ type: 'index', id: /** @type {any} */ (r.params).name }), (_r, b) => ({ terms: b?.terms, durationMs: b?.durationMs })) }, ...admin, schema: { params: Schemas.nameParams } }, async (request) => s.optimize(name(request)));
+    api.get('/indexes/:name/integrity', { config: { audit: AuditClient.route('atc-search.index.integrity_check', (r) => ({ type: 'index', id: /** @type {any} */ (r.params).name }), (_r, b) => ({ status: b?.status })) }, ...admin, schema: { params: Schemas.nameParams } }, async (request) => s.integrity(name(request)));
     api.post('/indexes/:name/clear', { config: { idempotent: true, audit: AuditClient.route('atc-search.index.clear', (r) => ({ type: 'index', id: /** @type {any} */ (r.params).name }), (_r, b) => ({ removed: b?.removed })) }, ...write, schema: { params: Schemas.nameParams } }, async (request) => ({ removed: s.clearIndex(name(request)) }));
 
     // ---- documents
     api.put('/indexes/:name/documents', { config: { audit: AuditClient.route('atc-search.documents.upsert', (r) => ({ type: 'index', id: /** @type {any} */ (r.params).name }), (_r, b) => ({ created: b?.created, updated: b?.updated })) }, ...write, schema: { params: Schemas.nameParams, body: Schemas.upsert } }, async (request) => s.upsert(name(request), /** @type {{ documents: any[] }} */ (request.body).documents, request.apiKey.id));
     api.get('/indexes/:name/documents', { ...read, schema: { params: Schemas.nameParams, querystring: Schemas.browseQuery } }, async (request) => {
       const q = query(request);
-      const r = s.search(name(request), { q: '', limit: q.limit ? Number(q.limit) : 50, cursor: q.cursor, sort: 'newest' });
-      return { items: r.items.map(({ score: _s, ...d }) => d), total: r.total, nextCursor: r.nextCursor };
+      return s.browse(name(request), { limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor });
     });
     api.get('/indexes/:name/documents/:id', { ...read, schema: { params: Schemas.docParams } }, async (request) => ({ document: Views.document(s.getDocument(name(request), docId(request))) }));
     api.delete('/indexes/:name/documents/:id', { config: { audit: AuditClient.route('atc-search.document.delete', (r) => ({ type: 'document', id: /** @type {any} */ (r.params).id }), (r) => ({ index: /** @type {any} */ (r.params).name })) }, ...write, schema: { params: Schemas.docParams } }, async (request, reply) => { s.removeDocument(name(request), docId(request)); return reply.code(204).send(); });
 
     // ---- search
     api.get('/indexes/:name/search', { ...read, schema: { params: Schemas.nameParams, querystring: Schemas.searchQuery } }, async (request) => {
+      const raw = /** @type {Record<string, string|string[]|undefined>} */ (request.query);
       const q = query(request);
-      /** @type {Record<string, string[]>} */ const filters = {};
-      for (const [k, v] of Object.entries(q)) if (k.startsWith('filter.') && v !== undefined) filters[k.slice(7)] = v.split(',');
-      return s.search(name(request), { q: q.q ?? '', filters, facets: q.facets ? q.facets.split(',') : undefined, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor, highlight: q.highlight === 'true', sort: /** @type {any} */ (q.sort) });
+      return s.search(name(request), { q: q.q ?? '', filters: Filters.fromQuery(raw), facets: q.facets ? q.facets.split(',') : undefined, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor, highlight: q.highlight === 'true', typo: q.typo === undefined ? undefined : q.typo === 'true', sort: /** @type {any} */ (q.sort) });
     });
     api.post('/indexes/:name/search', { ...read, schema: { params: Schemas.nameParams, body: Schemas.searchBody } }, async (request) => s.search(name(request), /** @type {any} */ (request.body ?? {})));
     api.get('/indexes/:name/suggest', { ...read, schema: { params: Schemas.nameParams, querystring: Schemas.suggestQuery } }, async (request) => {
@@ -148,7 +153,7 @@ export class SearchApi {
     api.get('/stats', read, async (request) => {
       const counts = this.indexes.counts();
       const items = visible(request).map((i) => view(i, counts));
-      return { indexes: items.length, documents: items.reduce((a, i) => a + i.documents, 0), searchesSinceStart: items.reduce((a, i) => a + i.searchesSinceStart, 0), dbBytes: this.db.sizeBytes(), items: items.map((i) => ({ name: i.name, documents: i.documents, searchesSinceStart: i.searchesSinceStart, lastIndexedAt: i.lastIndexedAt })) };
+      return { indexes: items.length, documents: items.reduce((a, i) => a + i.documents, 0), searchesSinceStart: items.reduce((a, i) => a + i.searchesSinceStart, 0), dbBytes: this.db.sizeBytes(), items: items.map((i) => ({ name: i.name, documents: i.documents, searchesSinceStart: i.searchesSinceStart, lastIndexedAt: i.lastIndexedAt, sync: i.sync })), nextCursor: null };
     });
   }
 
@@ -186,6 +191,9 @@ export class SearchApi {
         '# HELP search_db_bytes Database size.',
         '# TYPE search_db_bytes gauge',
         `search_db_bytes ${this.db.sizeBytes()}`,
+        '# HELP search_sync_lag_seconds Seconds from a content release\'s publication in atc-content to its mirroring here, per synced index.',
+        '# TYPE search_sync_lag_seconds gauge',
+        ...all.flatMap((i) => { const sync = Views.sync(i); return sync?.lagSeconds == null ? [] : [`search_sync_lag_seconds{index="${i.name}"} ${sync.lagSeconds}`]; }),
         ...(this.contentSync ? ['# HELP search_content_sync_total Content release syncs by outcome since start.', '# TYPE search_content_sync_total counter', ...Object.entries(this.contentSync.counts).map(([k, v]) => `search_content_sync_total{outcome="${k}"} ${v}`)] : []),
         ...AuditMetrics.lines(this.audit),
         '# HELP search_process_uptime_seconds Process uptime.',

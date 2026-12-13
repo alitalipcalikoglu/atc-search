@@ -24,7 +24,17 @@ Publishing (or rolling back) namespace `shop` sends `content.release.published` 
 | attrs | `namespace`, `locale`, `key` |
 | tags / facet | `locale` |
 
-Empty values are skipped. Keys removed from the release disappear from the index. If the sync fails (content unreachable, a body over 64 MiB, an unexpected shape), the hook answers `502 UPSTREAM_FAILED` and atc-webhook-out retries with its normal backoff. Syncs of one namespace run one after another, and a delivery for a release older than the one already mirrored is skipped (`skipped: true`, `mirrored: <n>`), so two deliveries racing each other (published r8, rolled back to r9) always leave the newest in place; the index description records the mirrored release.
+Empty values are skipped. Keys removed from the release disappear from the index. If the sync fails (content unreachable, a body over 64 MiB, an unexpected shape, a release number that is not a positive integer, a key whose `<locale>:<key>` id would pass 200 characters), the hook answers `502 UPSTREAM_FAILED` and atc-webhook-out retries with its normal backoff. Syncs of one namespace run one after another, and a delivery for a release older than the one already mirrored is skipped (`skipped: true`, `mirrored: <n>`), so two deliveries racing each other (published r8, rolled back to r9) always leave the newest in place. The mirrored release is stored on the index itself (editing the description does not change it).
+
+## Sync state and lag
+
+`GET /v1/indexes/content-shop` and every item of `GET /v1/stats` carry the mirror state:
+
+```json
+"sync": { "release": 7, "syncedAt": "2026-10-14T09:00:03.120Z", "lagSeconds": 3 }
+```
+
+`lagSeconds` is the time from the release's publication in atc-content (its `createdAt`) to its mirroring here; `null` when atc-content sent no publication time. `sync` is `null` on indexes the mirror does not write. `/metrics` exports the same number as `search_sync_lag_seconds{index="content-shop"}`: alert when it climbs (deliveries stuck or retried) rather than on a single slow sync.
 
 ## On demand
 
@@ -49,3 +59,4 @@ curl -s "$SEARCH/v1/indexes/content-shop/search?q=sepet&filter.locale=tr&highlig
 - The mirror owns its index: documents put there by hand are removed at the next sync.
 - Drafts are not mirrored, only published releases.
 - `/metrics` has `search_content_sync_total{outcome}` (`ok`, `failed`, `ignored`).
+- The lag measures publication to mirroring of the releases that did arrive. A release that never reaches search does not move it: watch `search_content_sync_total{outcome="failed"}` and atc-webhook-out's delivery failures for that.

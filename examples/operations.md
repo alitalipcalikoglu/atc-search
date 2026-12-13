@@ -19,6 +19,7 @@ search_documents{index="products"} 48210
 search_documents_total 61300
 search_queries_total{index="products"} 18320
 search_db_bytes 187432960
+search_sync_lag_seconds{index="content-shop"} 3
 search_process_uptime_seconds 86400
 ```
 
