@@ -40,7 +40,7 @@ npm run typecheck
 - **A document** is `{ id, title, body?, tags?, attrs?, url? }`. Title, body and tags are searched; tags and every scalar in `attrs` (array elements included) are exact-match keys for filters and facets. Documents are upserted in batches of up to `MAX_BATCH`, each request one transaction.
 - **A search** takes words (AND), `"phrases"` and `-exclusions` (a query of exclusions only is `400 INVALID_QUERY`: there is nothing to exclude from); the last word matches as a prefix so results appear while typing. Ranking is weighted BM25, ties newest first; `sort=newest|oldest` and an empty query browse. Filters are AND across keys and OR within a key; facets count values over the matched set.
 - **Folding**: text is indexed and matched after lower-casing, removing diacritics and unifying `ı/İ/i`; highlights mark the original text and are HTML-escaped around `<mark>`.
-- **Keys** are `id:secret[:role[:indexes]]`: roles `read` / `write` / `readwrite`; an index scope hides and protects every other index.
+- **Keys** are `id:secret[:role[:indexes]]`: the platform roles `read` / `write` / `readwrite` (default) / `admin` (does everything `readwrite` does); an index scope hides and protects every other index. A key without the role gets `403 FORBIDDEN` before the body is validated.
 
 ## Boundaries
 
@@ -72,7 +72,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | GET | `/v1/stats` | read | Indexes, documents, searches since start, database size. |
 | GET | `/metrics` | read | Prometheus text. |
 
-Error codes: `INDEX_NOT_FOUND`, `INDEX_EXISTS`, `DOCUMENT_NOT_FOUND`, `INVALID_DOCUMENT`, `INVALID_QUERY`, `INVALID_CURSOR`, `BATCH_TOO_LARGE`, `DOCUMENT_TOO_LARGE`, `VALIDATION_FAILED`, `INVALID_JSON`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`, `NAMESPACE_NOT_FOUND`, `UPSTREAM_FAILED`, `SYNC_DISABLED`, `HOOK_DISABLED`, `INVALID_SIGNATURE`.
+Error codes: `VALIDATION_FAILED`, `INVALID_DOCUMENT`, `INVALID_QUERY`, `INVALID_CURSOR` (400); `UNAUTHORIZED`, `INVALID_SIGNATURE` (401); `FORBIDDEN` (403); `INDEX_NOT_FOUND`, `DOCUMENT_NOT_FOUND`, `NAMESPACE_NOT_FOUND`, `NOT_FOUND` (404); `INDEX_EXISTS`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `BATCH_TOO_LARGE`, `DOCUMENT_TOO_LARGE` (413); `RATE_LIMITED` (429); `UPSTREAM_FAILED` (502); `SYNC_DISABLED`, `HOOK_DISABLED` (503). Full contract: [openapi.yaml](openapi.yaml).
 
 ### Index and search in two calls
 
@@ -84,7 +84,7 @@ curl -s "http://localhost:3010/v1/indexes/products/search?q=kirmizi&highlight=tr
 
 ## Conventions
 
-- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Search results use the same shape (`items` are the hits) plus `total`, `facets` and `query`; the index list and suggestions are complete lists (`nextCursor: null`). Document ids are the caller's own natural keys.
+- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Search results use the same shape (`items` are the hits) plus `total`, `facets` and `query`; their `nextCursor` encodes an offset into the ranked result and ends at `MAX_OFFSET` (default 10 000) hits, a documented exception to keyset paging, since a ranked result has no natural key order; the index list and suggestions are complete lists (`nextCursor: null`). Document ids are the caller's own natural keys.
 - Index creation, index clear and content sync honour `Idempotency-Key`: a repeat with the same key (per API key and caller — the console's `X-Actor` counts — for 24 h) replays the first 2xx answer with `Idempotent-Replayed: true`; another body is `409 IDEMPOTENCY_MISMATCH`.
 
 ## Examples

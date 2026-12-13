@@ -1,3 +1,4 @@
+import { ApiKeyAuth as CoreApiKeyAuth } from '@atc-web/atc-service-core/auth';
 import { ConfigError, EnvReader, parseApiKeys, parseAudit } from '@atc-web/atc-service-core/config';
 
 /** @typedef {import('./types.js').ApiKey} ApiKey */
@@ -9,7 +10,8 @@ export { ConfigError };
 export class Config {
   static MIN_SECRET_LENGTH = 32;
   static INDEX_PATTERN = /^[a-z0-9]+([.\-_][a-z0-9]+)*$/;
-  static ROLES = ['read', 'write', 'readwrite'];
+  /** The platform's one role scheme (core `ApiKeyAuth.ROLES`). */
+  static ROLES = [...CoreApiKeyAuth.ROLES];
 
   /** @param {import('./types.js').ConfigValues} v */
   constructor(v) {
@@ -41,11 +43,10 @@ export class Config {
    */
   /** @param {EnvReader} r */
   static #contentSync(r) {
-    const url = r.optional('CONTENT_URL').replace(/\/+$/, '');
+    const url = r.url('CONTENT_URL'); // https only, http with ALLOW_INSECURE_URLS=true (a local install)
     const apiKey = r.optional('CONTENT_API_KEY');
     if (Boolean(url) !== Boolean(apiKey)) throw new ConfigError('CONTENT_URL and CONTENT_API_KEY must be set together');
     if (!url) return null;
-    if (!/^https?:\/\/[^\s]+$/.test(url)) throw new ConfigError('CONTENT_URL must be an absolute http(s) URL');
     const prefix = r.optional('CONTENT_INDEX_PREFIX') || 'content-';
     if (!/^[a-z0-9]+([.\-_][a-z0-9]+)*[.\-_]?$/.test(prefix)) throw new ConfigError('CONTENT_INDEX_PREFIX must be lower-case letters, digits and . - _');
     const language = r.optional('CONTENT_INDEX_LANGUAGE') || 'tr';
@@ -68,7 +69,7 @@ export class Config {
     if (Boolean(certPath) !== Boolean(keyPath)) throw new ConfigError('TLS_CERT_PATH and TLS_KEY_PATH must be set together');
 
     return new Config({
-      port: r.integer('PORT', 3010, { min: 0, max: 65535 }),
+      port: r.port('PORT', 3010),
       host: r.optional('HOST') || '0.0.0.0',
       logLevel: r.optional('LOG_LEVEL') || 'info',
       trustProxy: r.boolean('TRUST_PROXY', false),
@@ -97,7 +98,7 @@ export class Config {
    * @returns {ApiKey[]}
    */
   static #parseApiKeys(raw) {
-    return parseApiKeys(raw, 'SEARCH_API_KEYS', { roles: Config.ROLES, scopePattern: Config.INDEX_PATTERN, scopeNoun: 'index', minSecretLength: Config.MIN_SECRET_LENGTH, roleErrorMessage: () => 'must be read, write or readwrite' })
+    return parseApiKeys(raw, 'SEARCH_API_KEYS', { roles: Config.ROLES, scopePattern: Config.INDEX_PATTERN, scopeNoun: 'index', minSecretLength: Config.MIN_SECRET_LENGTH })
       .map(({ id, secret, role, scopes }) => ({ id, secret, role: /** @type {KeyRole} */ (role), indexes: scopes }));
   }
 }

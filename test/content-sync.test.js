@@ -45,13 +45,15 @@ test('content sync hook: signed deliveries of release events sync, others are ig
   const { service } = testService();
   const sync = new ContentSync({ service, target: { url: 'http://content.test', apiKey: 'k'.repeat(40), timeoutMs: 1000, prefix: 'content-', language: 'none' }, hookSecret: SECRET, fetch: content().fetchImpl });
   const body = JSON.stringify({ id: 'evt_1', type: 'content.release.published', source: 'atc-content', data: { namespace: 'shop', release: 1 } });
-  const sig = Signer.sign(body, Math.floor(Date.now() / 1000), [SECRET]);
-  assert.deepEqual(await sync.receive(body, sig), { outcome: 'synced', index: 'content-shop', release: 1, removed: 0, indexed: 3 });
+  const scope = { method: 'POST', path: '/v1/hooks/webhook-out' };
+  const sig = Signer.sign(body, Math.floor(Date.now() / 1000), [SECRET], scope);
+  assert.deepEqual(await sync.receive(body, sig, scope), { outcome: 'synced', index: 'content-shop', release: 1, removed: 0, indexed: 3 });
   const other = JSON.stringify({ type: 'flag.changed', data: {} });
-  assert.deepEqual(await sync.receive(other, Signer.sign(other, Math.floor(Date.now() / 1000), [SECRET])), { outcome: 'ignored' });
-  await assert.rejects(sync.receive(body, sig.replace(/.$/, '0')), (e) => e instanceof SearchError && e.code === 'INVALID_SIGNATURE');
+  assert.deepEqual(await sync.receive(other, Signer.sign(other, Math.floor(Date.now() / 1000), [SECRET], scope), scope), { outcome: 'ignored' });
+  await assert.rejects(sync.receive(body, sig.replace(/.$/, (c) => (c === '0' ? '1' : '0')), scope), (e) => e instanceof SearchError && e.code === 'INVALID_SIGNATURE');
   const off = new ContentSync({ service, target: { url: 'http://content.test', apiKey: 'k'.repeat(40), timeoutMs: 1000, prefix: 'content-', language: 'none' }, hookSecret: null });
-  await assert.rejects(off.receive(body, sig), (e) => e instanceof SearchError && e.code === 'HOOK_DISABLED');
+  await assert.rejects(sync.receive(body, sig, { method: 'POST', path: '/v1/other' }), (e) => e instanceof SearchError && e.code === 'INVALID_SIGNATURE', 'a signature captured for one path does not open another');
+  await assert.rejects(off.receive(body, sig, scope), (e) => e instanceof SearchError && e.code === 'HOOK_DISABLED');
 });
 
 test('content sync: concurrent syncs of one namespace never interleave and an older release never overwrites a newer one; bad shapes and oversized bodies are UPSTREAM_FAILED', async () => {

@@ -152,13 +152,13 @@ export class SearchApi {
     });
   }
 
-  /** Deliveries from atc-webhook-out are verified over the raw body, so this scope keeps it as a string. @param {FastifyInstance} hooks */
+  /** Deliveries from atc-webhook-out are verified over the method, path and raw body, so this scope keeps the body as a string. @param {FastifyInstance} hooks */
   async #registerHooks(hooks) {
     hooks.removeAllContentTypeParsers();
     hooks.addContentTypeParser('*', { parseAs: 'string' }, (_request, body, done) => done(null, body));
     hooks.post('/v1/hooks/webhook-out', async (request, reply) => {
       if (!this.contentSync) throw new SearchError('SYNC_DISABLED', 'content sync is off (CONTENT_URL)');
-      const r = await this.contentSync.receive(typeof request.body === 'string' ? request.body : '', /** @type {string|undefined} */ (request.headers['x-webhook-signature']));
+      const r = await this.contentSync.receive(typeof request.body === 'string' ? request.body : '', /** @type {string|undefined} */ (request.headers['x-webhook-signature']), { method: request.method, path: request.url });
       return reply.code(200).send(r);
     });
   }

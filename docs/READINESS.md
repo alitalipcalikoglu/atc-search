@@ -55,7 +55,7 @@ Engine: SQLite via `node:sqlite`'s `DatabaseSync` (`src/db.js`), WAL journal mod
 NORMAL`, `busy_timeout = 5000`, foreign keys on. File location: `DB_PATH`, default
 `./data/search.db` (Docker: `/data/search.db`).
 
-Schema (one migration block, `Database.MIGRATIONS[0]`):
+Schema (2 migrations: v1 the tables below, v2 the per-index `language` column):
 - `indexes` — one row per named index: `name` (PK), `description`, `weights` (JSON, per-field BM25
   weights), `facets` (JSON array of facetable attribute keys), `created_by`, `created_at`,
   `updated_at`.
@@ -73,8 +73,8 @@ Schema (one migration block, `Database.MIGRATIONS[0]`):
   `document_attrs_doc(doc_rowid)` (cleanup on delete).
 
 Migration mechanism: identical pattern to the other three services — `Database.MIGRATIONS` array
-gated by `PRAGMA user_version`, one transaction per block. Fresh install and "upgrade from nothing"
-behave the same today (one migration). No down-migration mechanism.
+gated by `PRAGMA user_version`, one transaction per block; a database with data is snapshotted before
+the first pending one. No down-migration mechanism.
 
 **No retention or cleanup job exists in this service** — unlike `atc-flags` (`Maintenance`, hourly
 history purge), `atc-shortlink` (`Maintenance`, hourly click purge) and `atc-ratelimit` (`CleanupWorker`,
@@ -89,8 +89,9 @@ process event loop is otherwise alive. Logged at `warn`.
 
 ## Readiness endpoint
 `GET /ready` calls `this.db.ping()` (`SELECT 1`), cached for `SearchApi.READY_CACHE_MS = 10_000`ms —
-identical mechanism to the other three services. Read-only, no mutation, no discarded work, safe to
-poll at any interval.
+identical mechanism to the other three services. A failure answers `503 { status: 'unavailable', error: 'a
+dependency is not ready' }` and logs the cause (never returned: the route needs no credentials). Read-only,
+no mutation, no discarded work, safe to poll at any interval.
 
 ## Graceful shutdown
 `SIGTERM`/`SIGINT` → `Application.shutdown(reason)` (idempotent guard). Order: `await

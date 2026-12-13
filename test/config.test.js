@@ -14,7 +14,10 @@ test('Config: rejects bad input', () => {
   const bad = (/** @type {Record<string,string>} */ o, /** @type {RegExp} */ re) => assert.throws(() => Config.fromEnv(testEnv(o)), (e) => e instanceof ConfigError && re.test(e.message));
   bad({ SEARCH_API_KEYS: '' }, /SEARCH_API_KEYS is required/);
   bad({ SEARCH_API_KEYS: 'a:short' }, /at least 32/);
-  bad({ SEARCH_API_KEYS: `a:${'a'.repeat(40)}:owner` }, /read, write or readwrite/);
+  bad({ SEARCH_API_KEYS: `a:${'a'.repeat(40)}:owner` }, /must be one of/);
+  bad({ PORT: '0', ALLOW_EPHEMERAL_PORT: '' }, /ALLOW_EPHEMERAL_PORT/);
+  bad({ CONTENT_URL: 'http://content:3015', CONTENT_API_KEY: 'k'.repeat(40), ALLOW_INSECURE_URLS: '' }, /ALLOW_INSECURE_URLS/);
+  assert.deepEqual(Config.fromEnv(testEnv({ SEARCH_API_KEYS: `ops:${'z'.repeat(40)}:admin` })).apiKeys.map((k) => k.role), ['admin'], 'admin is a role');
   bad({ SEARCH_API_KEYS: `a:${'a'.repeat(40)}:read:Bad Index` }, /invalid index/);
   bad({ MAX_BATCH: '0' }, />= 1/);
   bad({ TLS_CERT_PATH: '/x.pem' }, /must be set together/);

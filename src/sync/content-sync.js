@@ -133,12 +133,13 @@ export class ContentSync {
   }
 
   /**
-   * A delivery from atc-webhook-out, signed over the raw body.
+   * A delivery from atc-webhook-out, signed (`v2`) over the method, the request path and the raw body.
    * @param {string} raw @param {string|undefined} signature
+   * @param {{ method: string, path: string }} scope The request's method and path with its query string.
    */
-  async receive(raw, signature) {
+  async receive(raw, signature, scope) {
     if (!this.hookSecret) throw new SearchError('HOOK_DISABLED', 'SYNC_HOOK_SECRET is not set; the hook is off');
-    if (!signature || !Signer.verify([this.hookSecret], raw, signature, { now: this.now() })) throw new SearchError('INVALID_SIGNATURE', 'signature does not match');
+    if (!signature || !Signer.verify([this.hookSecret], raw, signature, { now: this.now(), scope })) throw new SearchError('INVALID_SIGNATURE', 'signature does not match');
     /** @type {any} */ let event;
     try { event = JSON.parse(raw); } catch { throw new SearchError('INVALID_QUERY', 'body is not JSON'); }
     if (!ContentSync.EVENTS.has(String(event?.type)) || typeof event?.data?.namespace !== 'string') { this.counts.ignored++; return { outcome: 'ignored' }; }
