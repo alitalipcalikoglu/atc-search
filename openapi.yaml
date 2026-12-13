@@ -408,7 +408,7 @@ paths:
                 $ref: "#/components/schemas/BrowseResponse"
         "400":
           description: >-
-            `INVALID_QUERY` (a malformed `cursor`, or one past `maxOffset`) or `VALIDATION_FAILED` (`limit`/
+            `INVALID_CURSOR` (a malformed `cursor`), `INVALID_QUERY` (one past `maxOffset`) or `VALIDATION_FAILED` (`limit`/
             `cursor` fail their pattern, or an unknown query parameter is present — this endpoint's
             querystring schema is strict, unlike the search endpoints).
           content:
@@ -575,7 +575,7 @@ paths:
                 $ref: "#/components/schemas/SearchResult"
         "400":
           description: >-
-            `INVALID_QUERY` (a malformed `cursor` or one past `maxOffset`, more than 32 search terms, an invalid
+            `INVALID_CURSOR` (a malformed `cursor`), `INVALID_QUERY` (one past `maxOffset`, more than 32 search terms, exclusions only, an invalid
             `facets` key, or an invalid `filter.<key>` attribute key / more than 50 values for one
             filter key).
           content:
@@ -620,7 +620,7 @@ paths:
                 $ref: "#/components/schemas/SearchResult"
         "400":
           description: >-
-            `INVALID_QUERY` (a malformed `cursor` or one past `maxOffset`, more than 32 search terms, an invalid
+            `INVALID_CURSOR` (a malformed `cursor`), `INVALID_QUERY` (one past `maxOffset`, more than 32 search terms, exclusions only, an invalid
             `facets`/`filters` attribute key) or `VALIDATION_FAILED` (body fails schema
             validation, e.g. an unknown field).
           content:

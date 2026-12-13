@@ -34,6 +34,7 @@ export class QueryParser {
       else { positive.push(expr); for (const w of p.words) terms.push({ text: w, prefix: last }); }
     });
     if (terms.length > QueryParser.MAX_TERMS) throw new SearchError('INVALID_QUERY', `at most ${QueryParser.MAX_TERMS} terms`);
+    if (!positive.length && negative.length) throw new SearchError('INVALID_QUERY', 'a query cannot consist of exclusions only; add at least one word to search for');
     if (!positive.length) return { match: '', terms: [] };
     return { match: [positive.join(' AND '), ...negative.map((n) => `NOT ${n}`)].join(' '), terms };
   }

@@ -58,7 +58,8 @@ test('SearchService: ranking, Turkish folding, prefix, phrases, exclusion, highl
   const second = s.search('products', { q: '', sort: 'oldest', limit: 2, cursor: String(first.nextCursor) });
   assert.deepEqual([second.items.map((h) => h.id), second.nextCursor], [['p3', 'p4'], null], 'cursor continues; last page has no cursor');
   assert.throws(() => s.search('products', { q: 'x', cursor: Buffer.from('o:20000').toString('base64url') }), (e) => e instanceof SearchError && e.code === 'INVALID_QUERY');
-  assert.throws(() => s.search('products', { q: 'x', cursor: 'bogus' }), (e) => e instanceof SearchError && e.code === 'INVALID_QUERY');
+  assert.throws(() => s.search('products', { q: 'x', cursor: 'bogus' }), (e) => e instanceof SearchError && e.code === 'INVALID_CURSOR');
+  assert.throws(() => s.search('products', { q: '-elbise' }), (e) => e instanceof SearchError && e.code === 'INVALID_QUERY', 'an exclusion alone is refused instead of browsing everything, the excluded included');
   assert.equal(s.searches.get('products'), 10, 'the rejected search is not counted');
 });
 
@@ -115,4 +116,17 @@ test('SearchService: a Turkish index finds inflected forms; switching the langua
   s.updateIndex('blog', { language: 'tr' });
   assert.equal(s.search('blog', { q: '"öğretmen"' }).total, 1);
   assert.throws(() => s.createIndex({ name: 'x', language: /** @type {any} */ ('de') }, 'console'), (e) => e instanceof SearchError && e.code === 'INVALID_QUERY');
+});
+
+test('DocumentStore: filter values do not change the SQL shape, and the statement cache is bounded', () => {
+  const { service: s, documents } = testService();
+  s.createIndex({ name: 'products' }, 'console');
+  s.upsert('products', PRODUCTS, 'indexer');
+  s.search('products', { q: '', filters: { color: ['c0'] } });
+  const before = documents.cache.size;
+  for (let i = 2; i <= 40; i++) s.search('products', { q: '', filters: { color: Array.from({ length: i }, (_, k) => `c${k}`) } });
+  assert.equal(documents.cache.size, before, 'the same statements for any number of filter values');
+  for (let i = 1; i <= 200; i++) s.search('products', { q: '', filters: Object.fromEntries(Array.from({ length: (i % 20) + 1 }, (_, k) => [`k${k}_${i}`, ['v']])) });
+  assert.ok(documents.cache.size <= 128, `cache stays bounded (${documents.cache.size})`);
+  assert.deepEqual(s.search('products', { q: '', filters: { color: ['red', 'blue'] } }).items.map((h) => h.id).sort(), ['p1', 'p2'], 'filters still apply');
 });

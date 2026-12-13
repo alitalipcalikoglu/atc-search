@@ -38,7 +38,7 @@ npm run typecheck
 
 - **An index** (`products`, `articles`) holds documents and carries ranking `weights` for `title`, `body` and `tags` plus a list of `facets` keys that UIs offer as filter groups.
 - **A document** is `{ id, title, body?, tags?, attrs?, url? }`. Title, body and tags are searched; tags and every scalar in `attrs` (array elements included) are exact-match keys for filters and facets. Documents are upserted in batches of up to `MAX_BATCH`, each request one transaction.
-- **A search** takes words (AND), `"phrases"` and `-exclusions`; the last word matches as a prefix so results appear while typing. Ranking is weighted BM25, ties newest first; `sort=newest|oldest` and an empty query browse. Filters are AND across keys and OR within a key; facets count values over the matched set.
+- **A search** takes words (AND), `"phrases"` and `-exclusions` (a query of exclusions only is `400 INVALID_QUERY`: there is nothing to exclude from); the last word matches as a prefix so results appear while typing. Ranking is weighted BM25, ties newest first; `sort=newest|oldest` and an empty query browse. Filters are AND across keys and OR within a key; facets count values over the matched set.
 - **Folding**: text is indexed and matched after lower-casing, removing diacritics and unifying `ı/İ/i`; highlights mark the original text and are HTML-escaped around `<mark>`.
 - **Keys** are `id:secret[:role[:indexes]]`: roles `read` / `write` / `readwrite`; an index scope hides and protects every other index.
 
@@ -64,7 +64,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | PUT | `/v1/indexes/:name/documents` | write | `{ documents: [...] }` upsert → `{ created, updated }`. |
 | GET | `/v1/indexes/:name/documents` | read | Browse newest first (`limit`, `cursor`). |
 | GET / DELETE | `/v1/indexes/:name/documents/:id` | read / write | One document; delete. |
-| GET | `/v1/indexes/:name/search` | read | `q`, `limit`, `cursor`, `highlight`, `facets=a,b`, `sort`, `filter.<key>=v1,v2`. |
+| GET | `/v1/indexes/:name/search` | read | `q`, `limit`, `cursor`, `highlight`, `facets=a,b`, `sort`, `filter.<key>=v1,v2` (comma-separated; a value that itself contains a comma needs the POST form). |
 | POST | `/v1/indexes/:name/search` | read | `{ q?, filters?, facets?, limit?, cursor?, highlight?, sort? }`, same result: `{ total, items, nextCursor, facets, query }`. |
 | GET | `/v1/indexes/:name/suggest` | read | `q`, `limit` → titles that start with the typed words. |
 | POST | `/v1/sync/content/:namespace` | write | Mirror the newest published atc-content release of a namespace into `content-<namespace>`. |
@@ -72,7 +72,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | GET | `/v1/stats` | read | Indexes, documents, searches since start, database size. |
 | GET | `/metrics` | read | Prometheus text. |
 
-Error codes: `INDEX_NOT_FOUND`, `INDEX_EXISTS`, `DOCUMENT_NOT_FOUND`, `INVALID_DOCUMENT`, `INVALID_QUERY`, `BATCH_TOO_LARGE`, `DOCUMENT_TOO_LARGE`, `VALIDATION_FAILED`, `INVALID_JSON`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`, `NAMESPACE_NOT_FOUND`, `UPSTREAM_FAILED`, `SYNC_DISABLED`, `HOOK_DISABLED`, `INVALID_SIGNATURE`.
+Error codes: `INDEX_NOT_FOUND`, `INDEX_EXISTS`, `DOCUMENT_NOT_FOUND`, `INVALID_DOCUMENT`, `INVALID_QUERY`, `INVALID_CURSOR`, `BATCH_TOO_LARGE`, `DOCUMENT_TOO_LARGE`, `VALIDATION_FAILED`, `INVALID_JSON`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`, `NAMESPACE_NOT_FOUND`, `UPSTREAM_FAILED`, `SYNC_DISABLED`, `HOOK_DISABLED`, `INVALID_SIGNATURE`.
 
 ### Index and search in two calls
 
@@ -122,7 +122,7 @@ Class-based; dependencies are injected through constructors, `src/application.js
 - Typo tolerance / fuzzy matching: prefix matching covers the type-ahead case; add a synonyms pass on your side if needed.
 - Numeric ranges and geo: bucket values into strings when indexing (`priceBand`, `city`).
 - Per-document permissions: use one index per audience, or filter by an `audience` attribute from a trusted backend.
-- Stemming beyond Turkish, and dictionary-based stemming: the `tr` analyzer is rule-based (case, possessive and plural suffixes) and approximate; other languages use folding and prefix matching.
+- Stemming beyond Turkish, and dictionary-based stemming: the `tr` analyzer is rule-based (case, possessive and plural suffixes, with a vowel-harmony check as far as folded text allows) and approximate; other languages use folding and prefix matching.
 - Mirrors of services other than atc-content: other data is pushed by its owner through `PUT /documents`.
 - Cluster / replication: one process per database file; split indexes across instances to scale.
 

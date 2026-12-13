@@ -1,6 +1,6 @@
 # Turkish stemming
 
-Folding already makes "kirmizi" find "Kırmızı". An index with `language: "tr"` also strips Turkish suffixes, so the inflected forms of a word meet at one stem:
+Folding already makes "kirmizi" find "Kırmızı". An index with `language: "tr"` also strips Turkish suffixes, so the inflected forms of a word meet at one stem (a suffix is only taken when vowel harmony allows it: "okulun" loses its `-un`, "kanun" and "sabun" keep theirs):
 
 | Word | Term |
 |---|---|

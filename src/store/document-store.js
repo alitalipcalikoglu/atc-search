@@ -149,16 +149,24 @@ export class DocumentStore {
     if (match) { where.unshift('documents_fts MATCH ?'); params.unshift(match); }
     for (const [key, values] of Object.entries(filters)) {
       if (!values.length) continue;
-      where.push(`EXISTS (SELECT 1 FROM document_attrs a WHERE a.doc_rowid = d.rowid AND a.key = ? AND a.value IN (${values.map(() => '?').join(', ')}))`);
-      params.push(key, ...values);
+      // One placeholder whatever the value count: the SQL shape (and so the prepared statement) does
+      // not vary with the caller's filter values.
+      where.push('EXISTS (SELECT 1 FROM document_attrs a WHERE a.doc_rowid = d.rowid AND a.key = ? AND a.value IN (SELECT value FROM json_each(?)))');
+      params.push(key, JSON.stringify(values));
     }
     return { where: where.join(' AND '), params };
   }
 
+  /** Prepared statements kept at most; the shape still varies with the number of filter keys, so the cache is bounded. */
+  static CACHE_MAX = 128;
+
   /** @param {string} sql */
   #stmt(sql) {
     let s = this.cache.get(sql);
-    if (!s) { s = this.db.prepare(sql); this.cache.set(sql, s); }
+    if (s) { this.cache.delete(sql); this.cache.set(sql, s); return s; } // most recently used last
+    s = this.db.prepare(sql);
+    this.cache.set(sql, s);
+    if (this.cache.size > DocumentStore.CACHE_MAX) this.cache.delete(/** @type {string} */ (this.cache.keys().next().value));
     return s;
   }
 }

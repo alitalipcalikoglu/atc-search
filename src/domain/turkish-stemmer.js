@@ -24,9 +24,28 @@ export class TurkishStemmer {
     if (/[ae]$/.test(w) && TurkishStemmer.GROUPS[1].some((p) => bare.endsWith(p) && bare.length - p.length >= TurkishStemmer.MIN_STEM)) w = bare;
     for (const group of TurkishStemmer.GROUPS) {
       for (const suffix of group) {
-        if (w.length - suffix.length >= TurkishStemmer.MIN_STEM && w.endsWith(suffix)) { w = w.slice(0, -suffix.length); break; }
+        if (w.length - suffix.length >= TurkishStemmer.MIN_STEM && w.endsWith(suffix) && TurkishStemmer.harmonic(w.slice(0, -suffix.length), suffix)) { w = w.slice(0, -suffix.length); break; }
       }
     }
     return w;
+  }
+
+  /**
+   * Vowel harmony, as far as folded text allows (ı/i and u/ü have merged): a suffix is taken only
+   * when its vowel can follow the stem's last vowel. "kanun" keeps its "un" (after "a" the suffix
+   * would be "un" only for an "o/u" stem); "okulun" loses it.
+   * @param {string} stem @param {string} suffix
+   */
+  static harmonic(stem, suffix) {
+    const last = /[aeiou](?!.*[aeiou])/.exec(stem)?.[0];
+    if (!last) return true;
+    const vowel = /[aeiou](?!.*[aeiou])/.exec(suffix)?.[0];
+    switch (vowel) {
+      case 'a': return last !== 'e';           // -lar/-da/-ya: not after a front unrounded "e"
+      case 'e': return last !== 'a' && last !== 'o'; // -ler/-de/-ye: not after back "a"/"o"
+      case 'i': return last !== 'o' && last !== 'u'; // -in/-im/-si (ı/i): not after a rounded vowel
+      case 'u': return last !== 'a' && last !== 'e'; // -un/-um/-su (u/ü): only after a rounded vowel
+      default: return true;
+    }
   }
 }

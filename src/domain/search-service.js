@@ -178,7 +178,7 @@ export class SearchService {
   /** Result pages are ranked, so the cursor carries the position. @param {string} cursor */
   static #offsetOf(cursor) {
     const m = /^o:(0|[1-9][0-9]{0,6})$/.exec(Buffer.from(cursor, 'base64url').toString());
-    if (!m) throw new SearchError('INVALID_QUERY', 'invalid cursor');
+    if (!m) throw new SearchError('INVALID_CURSOR', 'invalid cursor');
     return Number(m[1]);
   }
 

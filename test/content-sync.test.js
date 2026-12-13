@@ -53,3 +53,30 @@ test('content sync hook: signed deliveries of release events sync, others are ig
   const off = new ContentSync({ service, target: { url: 'http://content.test', apiKey: 'k'.repeat(40), timeoutMs: 1000, prefix: 'content-', language: 'none' }, hookSecret: null });
   await assert.rejects(off.receive(body, sig), (e) => e instanceof SearchError && e.code === 'HOOK_DISABLED');
 });
+
+test('content sync: concurrent syncs of one namespace never interleave and an older release never overwrites a newer one; bad shapes and oversized bodies are UPSTREAM_FAILED', async () => {
+  const { service } = testService();
+  const target = { url: 'http://content.test', apiKey: 'k'.repeat(40), timeoutMs: 1000, prefix: 'content-', language: /** @type {'none'} */ ('none') };
+  const sync = new ContentSync({ service, target, hookSecret: null, fetch: content().fetchImpl });
+  const [newer, older] = await Promise.all([sync.sync('shop', 2), sync.sync('shop', 1)]);
+  assert.deepEqual([newer.release, newer.indexed], [2, 2]);
+  assert.deepEqual(older, { index: 'content-shop', release: 1, removed: 0, indexed: 0, skipped: true, mirrored: 2 }, 'the release that arrived second but is older is skipped');
+  assert.equal(service.search('content-shop', { q: '' }).total, 2, 'the index holds release 2');
+  assert.equal(sync.counts.ignored, 1);
+  assert.match(String(service.indexes.get('content-shop')?.description), /release 2/);
+  const again = await sync.sync('shop', 2);
+  assert.deepEqual([again.release, again.indexed], [2, 2], 'the same release syncs again (a repair), only older ones are skipped');
+
+  const odd = /** @type {typeof fetch} */ (async (url) => {
+    const u = new URL(String(url));
+    if (u.pathname.endsWith('/releases/7')) return Response.json({ release: { number: 7, content: { keys: 'not an object' } } });
+    if (u.pathname.endsWith('/releases/8')) return Response.json({ release: { number: 8, content: { keys: { k: { values: { tr: 'x'.repeat(10) } } } } } }, { headers: { 'content-length': String(100 * 1024 * 1024) } });
+    if (u.pathname.endsWith('/releases/9')) return Response.json({ release: { number: 9, content: { keys: { k: { values: { tr: 'büyük metin '.repeat(40) } } } } } });
+    return Response.json({ items: [{ number: 9 }] });
+  });
+  const strict = new ContentSync({ service, target, hookSecret: null, fetch: odd, maxBytes: 200 });
+  await assert.rejects(strict.sync('other', 7), (e) => e instanceof SearchError && e.code === 'UPSTREAM_FAILED' && /shape/.test(e.message));
+  await assert.rejects(strict.sync('other', 8), (e) => e instanceof SearchError && e.code === 'UPSTREAM_FAILED' && /cap/.test(e.message), 'declared length over the cap');
+  await assert.rejects(strict.sync('other', 9), (e) => e instanceof SearchError && e.code === 'UPSTREAM_FAILED' && /cap/.test(e.message), 'streamed body over the cap');
+  assert.equal(service.indexes.get('content-other'), undefined, 'nothing was indexed');
+});

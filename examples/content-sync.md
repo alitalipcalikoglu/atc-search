@@ -24,7 +24,7 @@ Publishing (or rolling back) namespace `shop` sends `content.release.published` 
 | attrs | `namespace`, `locale`, `key` |
 | tags / facet | `locale` |
 
-Empty values are skipped. Keys removed from the release disappear from the index. If the sync fails (content unreachable), the hook answers with an error and atc-webhook-out retries with its normal backoff.
+Empty values are skipped. Keys removed from the release disappear from the index. If the sync fails (content unreachable, a body over 64 MiB, an unexpected shape), the hook answers `502 UPSTREAM_FAILED` and atc-webhook-out retries with its normal backoff. Syncs of one namespace run one after another, and a delivery for a release older than the one already mirrored is skipped (`skipped: true`, `mirrored: <n>`), so two deliveries racing each other (published r8, rolled back to r9) always leave the newest in place; the index description records the mirrored release.
 
 ## On demand
 

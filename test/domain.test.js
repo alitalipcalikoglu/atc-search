@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { SearchError } from '../src/domain/errors.js';
 import { Highlighter } from '../src/domain/highlighter.js';
 import { QueryParser } from '../src/domain/query-parser.js';
 import { TextFold } from '../src/domain/text-fold.js';
@@ -14,7 +15,7 @@ test('QueryParser: words, phrases, exclusions, prefix on the last word, safe aga
   assert.equal(QueryParser.parse('"yazlık elbise" pamuk -polyester').match, '"yazlik elbise" AND "pamuk" NOT "polyester"');
   assert.equal(QueryParser.parse('a OR b NEAR(c) col:x ^*').match, '"a" AND "or" AND "b" AND "near c" AND "col x"*', 'operators are plain words; punctuation-joined input becomes a phrase; the last usable term gets the prefix');
   assert.deepEqual(QueryParser.parse('  -  "" '), { match: '', terms: [] });
-  assert.equal(QueryParser.parse('-pamuk').match, '', 'an exclusion alone matches nothing to exclude from');
+  assert.throws(() => QueryParser.parse('-pamuk'), (e) => e instanceof SearchError && e.code === 'INVALID_QUERY', 'an exclusion alone is refused: browse mode would return everything, the excluded included');
   assert.throws(() => QueryParser.parse('x'.repeat(501)), /500 characters/);
 });
 
@@ -37,4 +38,5 @@ test('TurkishStemmer: case, possessive and plural suffixes, at least three lette
   assert.equal(stem('öğretmenlerimize'), 'ogretmen');
   assert.equal(stem('2024'), '2024');
   assert.equal(stem('ev'), 'ev');
+  assert.deepEqual(['kanun', 'sabun', 'okulun', 'kalemin', 'kitabin', 'masalar', 'evler'].map(stem), ['kanun', 'sabun', 'okul', 'kalem', 'kitab', 'masa', 'evler'], 'vowel harmony: a suffix is taken only after a vowel it can follow');
 });
