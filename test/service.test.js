@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Cursor, CursorError } from '@atc-web/atc-service-core/pagination';
 import { SearchError } from '../src/domain/errors.js';
 import { PRODUCTS, testService } from './helpers.js';
 
@@ -57,8 +58,9 @@ test('SearchService: ranking, Turkish folding, prefix, phrases, exclusion, highl
   assert.deepEqual(first.items.map((h) => h.id), ['p1', 'p2']);
   const second = s.search('products', { q: '', sort: 'oldest', limit: 2, cursor: String(first.nextCursor) });
   assert.deepEqual([second.items.map((h) => h.id), second.nextCursor], [['p3', 'p4'], null], 'cursor continues; last page has no cursor');
-  assert.throws(() => s.search('products', { q: 'x', cursor: Buffer.from('o:20000').toString('base64url') }), (e) => e instanceof SearchError && e.code === 'INVALID_QUERY');
-  assert.throws(() => s.search('products', { q: 'x', cursor: 'bogus' }), (e) => e instanceof SearchError && e.code === 'INVALID_CURSOR');
+  assert.throws(() => s.search('products', { q: 'x', cursor: Cursor.encode({ o: 20000 }) }), (e) => e instanceof SearchError && e.code === 'INVALID_QUERY');
+  assert.throws(() => s.search('products', { q: 'x', cursor: 'bogus' }), (e) => e instanceof CursorError && e.code === 'INVALID_CURSOR');
+  assert.throws(() => s.search('products', { q: 'x', cursor: Buffer.from('o:2').toString('base64url') }), CursorError, 'the earlier offset format is refused');
   assert.throws(() => s.search('products', { q: '-elbise' }), (e) => e instanceof SearchError && e.code === 'INVALID_QUERY', 'an exclusion alone is refused instead of browsing everything, the excluded included');
   assert.equal(s.searches.get('products'), 10, 'the rejected search is not counted');
 });

@@ -34,8 +34,6 @@ export class DocumentStore {
       numsDelete: db.prepare(`DELETE FROM document_attrs_num WHERE doc_rowid = ?`),
       numInsert: db.prepare(`INSERT INTO document_attrs_num (doc_rowid, index_name, key, value) VALUES (?, ?, ?, ?)`),
       total: db.prepare(`SELECT COUNT(*) AS n FROM documents`),
-      browseFirst: db.prepare(`SELECT ${C} FROM documents WHERE index_name = ? ORDER BY updated_at DESC, id DESC LIMIT ?`),
-      browseAfter: db.prepare(`SELECT ${C} FROM documents WHERE index_name = ? AND (updated_at < ? OR (updated_at = ? AND id < ?)) ORDER BY updated_at DESC, id DESC LIMIT ?`),
       termUp: db.prepare(`INSERT INTO index_terms (index_name, term, docs) VALUES (?, ?, 1) ON CONFLICT (index_name, term) DO UPDATE SET docs = docs + 1 RETURNING docs`),
       termDown: db.prepare(`UPDATE index_terms SET docs = docs - 1 WHERE index_name = ? AND term = ? RETURNING docs`),
       termDrop: db.prepare(`DELETE FROM index_terms WHERE index_name = ? AND term = ?`),
@@ -182,12 +180,24 @@ export class DocumentStore {
   }
 
   /**
-   * Keyset page of an index, newest first over `(updated_at, id)`; `limit + 1` rows so the caller can tell a next page exists.
-   * @param {string} index @param {number} limit @param {{ u: number, i: string }|null} after
-   * @returns {DocumentRow[]}
+   * Keyset page of an index over the documents that match `match` (FTS5, unranked) and `filters`;
+   * `limit + 1` rows so the caller can tell a next page exists. Without a match the order is newest
+   * first over `(updated_at, id)`; with one it is by document id, ascending.
+   * @param {{ index: string, match: string, filters: ParsedFilters, limit: number, after: { u: number, i: string }|{ i: string }|null }} q
+   * @returns {{ total: number, rows: DocumentRow[] }}
    */
-  browse(index, limit, after) {
-    return /** @type {DocumentRow[]} */ (after ? this.stmt.browseAfter.all(index, after.u, after.u, after.i, limit + 1) : this.stmt.browseFirst.all(index, limit + 1));
+  browse({ index, match, filters, limit, after }) {
+    const { where, params } = this.#where(index, match, filters);
+    const from = match ? 'FROM documents_fts f JOIN documents d ON d.rowid = f.rowid' : 'FROM documents d';
+    const cols = DocumentStore.COLUMNS.split(', ').map((c) => `d.${c}`).join(', ');
+    /** @type {string} */ let keyset = '';
+    /** @type {(string|number)[]} */ const keyParams = [];
+    if (after && 'u' in after) { keyset = ' AND (d.updated_at < ? OR (d.updated_at = ? AND d.id < ?))'; keyParams.push(after.u, after.u, after.i); }
+    else if (after) { keyset = ' AND d.id > ?'; keyParams.push(after.i); }
+    const order = match ? 'd.id ASC' : 'd.updated_at DESC, d.id DESC';
+    const rows = /** @type {DocumentRow[]} */ (this.#stmt(`SELECT ${cols} ${from} WHERE ${where}${keyset} ORDER BY ${order} LIMIT ?`).all(...params, ...keyParams, limit + 1));
+    const total = Number(/** @type {{ n: number }} */ (this.#stmt(`SELECT COUNT(*) AS n ${from} WHERE ${where}`).get(...params)).n);
+    return { total, rows };
   }
 
   /** Merge the FTS5 b-trees (`optimize`): one table holds every index, so this covers all of them. */

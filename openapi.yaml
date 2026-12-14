@@ -535,14 +535,18 @@ paths:
     get:
       operationId: atc-search.documents.browse
       tags: [documents]
-      summary: Browse documents (no query)
+      summary: Browse documents (unranked, optional query and filters)
       description: >-
-        Requires a `read`-role key scoped to this index (or unscoped). Keyset paging, newest
-        first over `(updatedAt, id)`: a page never shifts when documents are written meanwhile,
-        and there is no depth limit (unlike the ranked search, whose offset cursor stops at
-        `MAX_OFFSET`). Items carry no `score`. Default `limit` is **50** here (search's default is
-        20), clamped to `maxPage` (default 100, `MAX_PAGE`). Pass `nextCursor` back as `cursor`
-        for the next page; the cursor is opaque. Browsing is not counted as a search.
+        Requires a `read`-role key scoped to this index (or unscoped). Takes the search
+        querystring grammar (`q`, `facets`, `filter.<key>`, see `GET /v1/indexes/{name}/search`)
+        but never ranks: without `q` (or with a `q` that leaves no term after stop-words) the
+        documents come newest first over `(updatedAt, id)`; with `q` the matching documents come
+        by `id`, ascending. Filters and facets work as in search, over the same set. Keyset
+        paging: a page never shifts when documents are written meanwhile, and there is no depth
+        limit (unlike the ranked search, whose offset cursor stops at `MAX_OFFSET`). A cursor only
+        continues the order it came from: send the same `q` and filters with it. Items carry no
+        `score`. Default `limit` is **50** here (search's default is 20), clamped to `maxPage`
+        (default 100, `MAX_PAGE`). Browsing is not counted as a search.
       x-stack-visibility: authenticated
       x-required-role: read
       x-index-scoped: true
@@ -554,22 +558,50 @@ paths:
             $ref: "#/components/schemas/LimitParam"
         - name: cursor
           in: query
-          description: Opaque `nextCursor` from the previous page (up to 512 characters; it carries a document id).
+          description: Opaque `nextCursor` from the previous page, sent with the same `q` and filters.
+          schema:
+            $ref: "#/components/schemas/CursorParam"
+        - name: q
+          in: query
+          description: >-
+            Search text, same syntax as search (words AND'd, phrases, exclusions, field queries,
+            the index's synonyms, stop-words and typo default). Matching documents are listed by
+            id, unranked.
           schema:
             type: string
-            maxLength: 512
+            maxLength: 500
+        - name: facets
+          in: query
+          description: Comma-separated attribute keys to count over the browsed set (up to 20).
+          schema:
+            type: string
+            maxLength: 1000
+        - name: filter.<key>
+          in: query
+          description: >-
+            Dynamic pattern, as on search: `filter.color=red,blue&filter.price=between:100,500`;
+            repeat it to pass whole values (up to 50).
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                maxLength: 2000
+              - type: array
+                maxItems: 50
+                items: { type: string, maxLength: 2000 }
       responses:
         "200":
-          description: A page of documents, newest first.
+          description: A page of documents (newest first, or by id with `q`).
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/BrowseResponse"
         "400":
           description: >-
-            `INVALID_CURSOR` (a malformed `cursor`, or an offset cursor of an earlier version) or `VALIDATION_FAILED` (`limit`/
-            `cursor` fail their pattern, or an unknown query parameter is present — this endpoint's
-            querystring schema is strict, unlike the search endpoints).
+            `INVALID_CURSOR` (a malformed `cursor`, one from the other order, or an offset cursor of
+            an earlier version), `INVALID_QUERY` (as on search: bad `q`, facet key, filter key or
+            range) or `VALIDATION_FAILED` (`limit`/`cursor` fail their pattern, or an unknown query
+            parameter is present).
           content:
             application/json:
               schema:
@@ -655,22 +687,20 @@ paths:
         search as `POST` on this path, sharing the same response shape (`SearchResult`) — but the
         two are intentionally **not** validated the same way:
 
-        This endpoint's querystring schema is permissive: any additional query parameter is
-        accepted as long as its value is a string of at most 2000 characters
-        (`additionalProperties: { type: string, maxLength: 2000 }`), regardless of its name. Of
-        those, only parameters whose name starts with the literal prefix `filter.` are actually
-        consumed — `filter.<attrKey>=v1,v2` becomes an AND-across-keys, OR-within-key attribute
-        filter. A parameter given once is comma-split; a parameter repeated
+        The querystring grammar (`q`, `facets`, `filter.<key>`) is shared with
+        `GET /v1/indexes/{name}/documents` (browse) and strict: besides the listed parameters only
+        names matching `^filter\.[a-zA-Z][a-zA-Z0-9_.-]{0,63}$` are accepted (at most 20), anything
+        else is `400 VALIDATION_FAILED`. `filter.<attrKey>=v1,v2` becomes an AND-across-keys,
+        OR-within-key attribute filter. A parameter given once is comma-split; a parameter repeated
         (`filter.size=M,L&filter.size=XL`) keeps every occurrence as one whole value, the way to
         filter on a value containing a comma. A value `gte:N`, `lte:N`, `gt:N`, `lt:N` or
         `between:A,B` is a numeric range on the key's number values (never comma-split); the
-        ranges of one key are intersected and ANDed with its equality values. Any other unrecognized parameter is
-        accepted by validation and then silently ignored. This dynamic `filter.*`-prefix pattern
+        ranges of one key are intersected and ANDed with its equality values. This dynamic `filter.*`-prefix pattern
         cannot be expressed as a fixed OpenAPI parameter list; `filter.<key>` here documents the
         pattern, not a literal parameter named `<key>`.
 
-        The `POST` form below is the strict opposite: `filters` is one explicit object field and
-        the request body schema rejects any unknown field (`additionalProperties: false`).
+        The `POST` form below takes the same filters as one explicit object field, `filters`, and
+        its body schema rejects any unknown field too.
 
         Default `limit` is **20** here (browse's default is 50), clamped to `maxPage` (default
         100). Default `sort` is `relevance`, `highlight` is `false`. Pass `nextCursor` back as `cursor`
@@ -1093,8 +1123,9 @@ components:
 
     CursorParam:
       type: string
-      maxLength: 64
-      description: Opaque `nextCursor` of the previous page.
+      minLength: 1
+      maxLength: 512
+      description: Opaque `nextCursor` of the previous page; anything else (an edited cursor, a cursor of another order or an earlier version) is `400 INVALID_CURSOR`.
 
     SortParam:
       type: string
@@ -1415,15 +1446,33 @@ components:
 
     BrowseResponse:
       type: object
-      required: [items, total, nextCursor]
+      required: [items, total, query, corrected, facets, nextCursor]
       properties:
         items:
           type: array
-          description: Documents, newest first. No `score` field (stripped, not `null`).
+          description: Documents, newest first (by id with `q`). No `score` field.
           items:
             $ref: "#/components/schemas/DocumentView"
         total:
           type: integer
+          description: Documents in the browsed set (after `q` and filters).
+        query:
+          type: string
+          description: The parsed FTS5 match expression; empty without `q`.
+        corrected:
+          type: [object, "null"]
+          description: Typo correction applied to `q`, as in `SearchResult`; null when none.
+          required: [from, to]
+          properties:
+            from: { type: string }
+            to: { type: string }
+        facets:
+          type: object
+          description: One entry per requested facet key; `{}` when none was asked.
+          additionalProperties:
+            type: array
+            items:
+              $ref: "#/components/schemas/FacetValue"
         nextCursor:
           type: [string, "null"]
           description: Pass as `cursor` for the next page; `null` on the last page.

@@ -5,7 +5,7 @@ import { Analyzer } from './analyzer.js';
 import { TextFold } from './text-fold.js';
 import { Filters } from './filters.js';
 import { Vocabulary } from './vocabulary.js';
-import { Cursor, CursorError } from '@atc-web/atc-service-core/pagination';
+import { Cursor } from '@atc-web/atc-service-core/pagination';
 
 /** @typedef {import('../types.js').IndexRow} IndexRow */
 /** @typedef {import('../types.js').DocumentInput} DocumentInput */
@@ -185,50 +185,85 @@ export class SearchService {
   search(index, q) {
     const row = this.indexes.require(index);
     const limit = Math.min(q.limit ?? 20, this.options.maxPage);
-    const offset = q.cursor ? SearchService.#offsetOf(q.cursor) : 0;
+    const offset = q.cursor ? Cursor.decode(q.cursor, SearchService.#isOffset).o : 0;
     if (offset > this.options.maxOffset) throw new SearchError('INVALID_QUERY', `offset must be <= ${this.options.maxOffset}`);
-    const filters = Filters.parse(q.filters);
-    const analyzer = Analyzer.for(row.language);
-    const typo = q.typo ?? row.typo_tolerance === 1;
-    const corrector = typo ? { known: (/** @type {string} */ t, /** @type {boolean} */ p) => this.documents.knows(index, t, p), closest: (/** @type {string} */ t) => this.documents.closest(index, t) } : null;
-    const parsed = QueryParser.parse(q.q ?? '', (w) => analyzer.term(w), { vocabulary: new Vocabulary(row, analyzer), corrector });
+    const { analyzer, parsed, filters, facets: facetKeys } = this.#matching(row, q);
     const weights = /** @type {Weights} */ (JSON.parse(row.weights));
     const { total, rows } = this.documents.search({ index, match: parsed.match, weights, filters, sort: q.sort ?? 'relevance', limit, offset });
     const hl = q.highlight ? new Highlighter(parsed.terms, {}, (w) => analyzer.term(w)) : null;
-    const facetKeys = SearchService.#facets(q.facets);
-    const facets = Object.fromEntries(facetKeys.map((key) => [key, this.documents.facet({ index, match: parsed.match, filters, key, limit: this.options.maxFacetValues })]));
+    const facets = this.#facetCounts(index, parsed.match, filters, facetKeys);
     this.searches.set(index, (this.searches.get(index) ?? 0) + 1);
     const next = offset + rows.length;
     return {
       total, query: parsed.match, corrected: parsed.corrected,
-      nextCursor: rows.length === limit && next < total && next <= this.options.maxOffset ? Buffer.from(`o:${next}`).toString('base64url') : null,
+      nextCursor: rows.length === limit && next < total && next <= this.options.maxOffset ? Cursor.encode({ o: next }) : null,
       items: rows.map((r) => ({ ...SearchService.view(r), score: parsed.match ? -Number(r.rank) : null, ...(hl ? { highlights: { title: hl.mark(r.title), body: hl.snippet(r.body) } } : {}) })),
       facets,
     };
   }
 
   /**
-   * Keyset browse of an index, newest first over `(updated_at, id)`: pages stay stable while
-   * documents are written, and there is no depth limit.
-   * @param {string} index @param {{ limit?: number, cursor?: string }} q
+   * The match, filters and facet keys a search or a browse applies: one grammar for both. `q` goes
+   * through the query parser with the index's synonyms and stop-words, and typo correction when
+   * `q.typo` (or the index default) asks for it.
+   * @param {IndexRow} row @param {{ q?: string, filters?: Record<string, string[]|string>, facets?: string[], typo?: boolean }} q
+   */
+  #matching(row, q) {
+    const index = row.name;
+    const analyzer = Analyzer.for(row.language);
+    const typo = q.typo ?? row.typo_tolerance === 1;
+    const corrector = typo ? { known: (/** @type {string} */ t, /** @type {boolean} */ p) => this.documents.knows(index, t, p), closest: (/** @type {string} */ t) => this.documents.closest(index, t) } : null;
+    const parsed = QueryParser.parse(q.q ?? '', (w) => analyzer.term(w), { vocabulary: new Vocabulary(row, analyzer), corrector });
+    return { analyzer, parsed, filters: Filters.parse(q.filters), facets: SearchService.#facets(q.facets) };
+  }
+
+  /** @param {string} index @param {string} match @param {import('./filters.js').ParsedFilters} filters @param {string[]} keys */
+  #facetCounts(index, match, filters, keys) {
+    return Object.fromEntries(keys.map((key) => [key, this.documents.facet({ index, match, filters, key, limit: this.options.maxFacetValues })]));
+  }
+
+  /**
+   * Keyset browse of an index. Applies the same `q`, `filters` and `facets` as {@link search}, but
+   * unranked: without `q` newest first over `(updated_at, id)`, with `q` the matching documents by
+   * id, ascending. Pages stay stable while documents are written, and there is no depth limit. A
+   * cursor only continues the order it came from (a newest-first cursor sent with `q`, or the other
+   * way round, is `400 INVALID_CURSOR`). Not counted as a search.
+   * @param {string} index
+   * @param {{ limit?: number, cursor?: string, q?: string, filters?: Record<string, string[]|string>, facets?: string[] }} q
    */
   browse(index, q) {
-    this.indexes.require(index);
+    const row = this.indexes.require(index);
     const limit = Math.min(q.limit ?? 50, this.options.maxPage);
-    /** @type {{ u: number, i: string }|null} */ let after = null;
-    if (q.cursor) {
-      try {
-        after = Cursor.decode(q.cursor, /** @returns {p is { u: number, i: string }} */ (p) => Number.isSafeInteger(p.u) && typeof p.i === 'string' && p.i.length >= 1 && p.i.length <= 200);
-      } catch (err) {
-        if (err instanceof CursorError) throw new SearchError('INVALID_CURSOR', 'invalid cursor');
-        throw err;
-      }
-    }
-    const rows = this.documents.browse(index, limit, after);
+    const { parsed, filters, facets: facetKeys } = this.#matching(row, q);
+    const byId = parsed.match !== '';
+    /** @type {{ u: number, i: string }|{ i: string }|null} */
+    const after = q.cursor === undefined ? null : byId ? Cursor.decode(q.cursor, SearchService.#isIdPosition) : Cursor.decode(q.cursor, SearchService.#isNewestPosition);
+    const { total, rows } = this.documents.browse({ index, match: parsed.match, filters, limit, after });
     const more = rows.length > limit;
     const page = more ? rows.slice(0, limit) : rows;
     const last = page[page.length - 1];
-    return { items: page.map((r) => SearchService.view(r)), total: this.indexes.counts().get(index)?.documents ?? 0, nextCursor: more && last ? Cursor.encode({ u: Number(last.updated_at), i: last.id }) : null };
+    const nextCursor = more && last ? Cursor.encode(byId ? { i: last.id } : { u: Number(last.updated_at), i: last.id }) : null;
+    return { items: page.map((r) => SearchService.view(r)), total, query: parsed.match, corrected: parsed.corrected, facets: this.#facetCounts(index, parsed.match, filters, facetKeys), nextCursor };
+  }
+
+  /** @param {Record<string, unknown>} p @returns {p is { u: number, i: string }} */
+  static #isNewestPosition(p) {
+    return Object.keys(p).length === 2 && Number.isSafeInteger(p.u) && SearchService.#isDocId(p.i);
+  }
+
+  /** @param {Record<string, unknown>} p @returns {p is { i: string }} */
+  static #isIdPosition(p) {
+    return Object.keys(p).length === 1 && SearchService.#isDocId(p.i);
+  }
+
+  /** @param {unknown} i */
+  static #isDocId(i) {
+    return typeof i === 'string' && i.length >= 1 && i.length <= 200;
+  }
+
+  /** Search pages are ranked, so their cursor carries the offset. @param {Record<string, unknown>} p @returns {p is { o: number }} */
+  static #isOffset(p) {
+    return Object.keys(p).length === 1 && Number.isSafeInteger(p.o) && Number(p.o) >= 0;
   }
 
   // ---- maintenance
@@ -263,13 +298,6 @@ export class SearchService {
   integrity(name) {
     this.indexes.require(name);
     return { index: name, ...this.documents.integrity() };
-  }
-
-  /** Result pages are ranked, so the cursor carries the position. @param {string} cursor */
-  static #offsetOf(cursor) {
-    const m = /^o:(0|[1-9][0-9]{0,6})$/.exec(Buffer.from(cursor, 'base64url').toString());
-    if (!m) throw new SearchError('INVALID_CURSOR', 'invalid cursor');
-    return Number(m[1]);
   }
 
   /**

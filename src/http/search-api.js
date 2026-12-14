@@ -5,8 +5,8 @@ import { AuditClient } from '@atc-web/atc-service-core/audit';
 import { createErrorHandler, jsonParser, registerInfo, registerOpenApi, registerProbes, registerRequestContext, requestOptions } from '@atc-web/atc-service-core/fastify';
 import { Idempotency } from '@atc-web/atc-service-core/idempotency';
 import { SearchError } from '../domain/errors.js';
-import { Filters } from '../domain/filters.js';
 import { ApiKeyAuth } from './api-key-auth.js';
+import { FilterGrammar } from './filter-grammar.js';
 import { Schemas } from './schemas.js';
 import { Views } from './views.js';
 import { AuditMetrics } from '../audit-metrics.js';
@@ -124,8 +124,9 @@ export class SearchApi {
     // ---- documents
     api.put('/indexes/:name/documents', { config: { audit: AuditClient.route('atc-search.documents.upsert', (r) => ({ type: 'index', id: /** @type {any} */ (r.params).name }), (_r, b) => ({ created: b?.created, updated: b?.updated })) }, ...write, schema: { params: Schemas.nameParams, body: Schemas.upsert } }, async (request) => s.upsert(name(request), /** @type {{ documents: any[] }} */ (request.body).documents, request.apiKey.id));
     api.get('/indexes/:name/documents', { ...read, schema: { params: Schemas.nameParams, querystring: Schemas.browseQuery } }, async (request) => {
+      const raw = /** @type {Record<string, string|string[]|undefined>} */ (request.query);
       const q = query(request);
-      return s.browse(name(request), { limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor });
+      return s.browse(name(request), { ...FilterGrammar.read(raw), limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor });
     });
     api.get('/indexes/:name/documents/:id', { ...read, schema: { params: Schemas.docParams } }, async (request) => ({ document: Views.document(s.getDocument(name(request), docId(request))) }));
     api.delete('/indexes/:name/documents/:id', { config: { audit: AuditClient.route('atc-search.document.delete', (r) => ({ type: 'document', id: /** @type {any} */ (r.params).id }), (r) => ({ index: /** @type {any} */ (r.params).name })) }, ...write, schema: { params: Schemas.docParams } }, async (request, reply) => { s.removeDocument(name(request), docId(request)); return reply.code(204).send(); });
@@ -134,7 +135,7 @@ export class SearchApi {
     api.get('/indexes/:name/search', { ...read, schema: { params: Schemas.nameParams, querystring: Schemas.searchQuery } }, async (request) => {
       const raw = /** @type {Record<string, string|string[]|undefined>} */ (request.query);
       const q = query(request);
-      return s.search(name(request), { q: q.q ?? '', filters: Filters.fromQuery(raw), facets: q.facets ? q.facets.split(',') : undefined, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor, highlight: q.highlight === 'true', typo: q.typo === undefined ? undefined : q.typo === 'true', sort: /** @type {any} */ (q.sort) });
+      return s.search(name(request), { ...FilterGrammar.read(raw), limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor, highlight: q.highlight === 'true', typo: q.typo === undefined ? undefined : q.typo === 'true', sort: /** @type {any} */ (q.sort) });
     });
     api.post('/indexes/:name/search', { ...read, schema: { params: Schemas.nameParams, body: Schemas.searchBody } }, async (request) => s.search(name(request), /** @type {any} */ (request.body ?? {})));
     api.get('/indexes/:name/suggest', { ...read, schema: { params: Schemas.nameParams, querystring: Schemas.suggestQuery } }, async (request) => {

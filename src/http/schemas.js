@@ -1,3 +1,5 @@
+import { FilterGrammar } from './filter-grammar.js';
+
 /** JSON Schemas for the HTTP surface. Document contents are validated in the domain layer. */
 export class Schemas {
   static name = { type: 'string', pattern: '^[a-z0-9]+([.\\-_][a-z0-9]+)*$', maxLength: 80 };
@@ -6,7 +8,8 @@ export class Schemas {
   static weights = { type: 'object', additionalProperties: false, properties: { title: { type: 'number' }, body: { type: 'number' }, tags: { type: 'number' } } };
   static facets = { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 64 } };
   static limit = { type: 'string', pattern: '^([1-9]|[1-9][0-9]|[1-9][0-9][0-9]|1000)$' };
-  static cursor = { type: 'string', maxLength: 64 };
+  /** Opaque core cursor (search offset or browse keyset position). */
+  static cursor = { type: 'string', minLength: 1, maxLength: 512 };
   static sort = { type: 'string', enum: ['relevance', 'newest', 'oldest'] };
 
   /**
@@ -33,11 +36,8 @@ export class Schemas {
   static nameParams = { type: 'object', properties: { name: Schemas.name }, required: ['name'] };
   static docParams = { type: 'object', properties: { name: Schemas.name, id: Schemas.docId }, required: ['name', 'id'] };
   /** GET form: `?q=&limit=&cursor=&highlight=true&typo=true&facets=a,b&sort=&filter.<key>=v1,v2` (a repeated `filter.<key>` arrives as an array). */
-  static searchQuery = {
-    type: 'object', additionalProperties: { anyOf: [{ type: 'string', maxLength: 2000 }, { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 2000 } }] },
-    properties: { q: { type: 'string', maxLength: 500 }, limit: Schemas.limit, cursor: Schemas.cursor, highlight: { type: 'string', enum: ['true', 'false'] }, typo: { type: 'string', enum: ['true', 'false'] }, facets: { type: 'string', maxLength: 1000 }, sort: Schemas.sort },
-  };
+  static searchQuery = FilterGrammar.query({ limit: Schemas.limit, cursor: Schemas.cursor, highlight: { type: 'string', enum: ['true', 'false'] }, typo: { type: 'string', enum: ['true', 'false'] }, sort: Schemas.sort });
   static suggestQuery = { type: 'object', additionalProperties: false, required: ['q'], properties: { q: { type: 'string', minLength: 1, maxLength: 200 }, limit: Schemas.limit } };
-  /** Keyset cursors carry a document id (up to 200 characters), so they are longer than the search cursor. */
-  static browseQuery = { type: 'object', additionalProperties: false, properties: { limit: Schemas.limit, cursor: { type: 'string', maxLength: 512 } } };
+  /** Browse: the search grammar (`q`, `facets`, `filter.<key>`) with a keyset cursor, unranked. */
+  static browseQuery = FilterGrammar.query({ limit: Schemas.limit, cursor: Schemas.cursor });
 }

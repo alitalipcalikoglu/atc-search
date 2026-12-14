@@ -52,7 +52,20 @@ while [ "$next" != "null" ]; do
 done
 ```
 
-The cursor is opaque (it holds the last `updatedAt` and `id`). A cursor from an earlier version (an offset) is `400 INVALID_CURSOR`: start again from the first page.
+The cursor is opaque. A cursor from an earlier version is `400 INVALID_CURSOR`: start again from the first page.
+
+Browse takes the same `q`, `facets` and `filter.<key>` parameters as search (one shared grammar), without ranking. With `q` the matching documents come by id, so a consistency check can walk exactly the documents a query finds:
+
+```sh
+scurl "$SEARCH/v1/indexes/products/documents?q=elbise&filter.brand=Mavi&filter.price=lt:1000&facets=color&limit=100"
+```
+
+```json
+{ "items": [ { "id": "p1", "title": "Kırmızı Yazlık Elbise", "...": "…" } ], "total": 1, "query": "\"elbise\"*", "corrected": null,
+  "facets": { "color": [ { "value": "red", "count": 1 } ] }, "nextCursor": null }
+```
+
+Pitfalls: send the same `q` and filters with every `cursor`; a cursor from a browse without `q` used with `q` (or the other way round) is `400 INVALID_CURSOR`. Changing only the filters between pages is not detected and gives a page of the new set starting after the old position. Unknown parameters (`sort`, `highlight`) are `400 VALIDATION_FAILED` on browse: it never ranks or highlights.
 
 ## Empty results
 

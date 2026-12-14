@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Cursor, CursorError } from '@atc-web/atc-service-core/pagination';
 import { SearchError } from '../src/domain/errors.js';
 import { Filters } from '../src/domain/filters.js';
 import { PRODUCTS, READ_KEY, WRITE_KEY, bearer, buildApp, testService } from './helpers.js';
@@ -58,7 +59,7 @@ test('SearchService: keyset browse over (updated_at, id), stable under writes, o
   assert.deepEqual([p2.items.map((d) => d.id), p2.nextCursor], [['p1'], null], 'a document written meanwhile does not shift the next page');
   assert.equal(s.browse('products', {}).items[0].id, 'p0');
   for (const bad of ['bogus!', Buffer.from('o:2').toString('base64url'), Buffer.from(JSON.stringify({ u: 'x', i: 'p1' })).toString('base64url'), Buffer.from(JSON.stringify({ u: 1, i: '' })).toString('base64url')]) {
-    assert.throws(() => s.browse('products', { cursor: bad }), (e) => e instanceof SearchError && e.code === 'INVALID_CURSOR', bad);
+    assert.throws(() => s.browse('products', { cursor: bad }), (e) => e instanceof CursorError && e.code === 'INVALID_CURSOR' && e.statusCode === 400, bad);
   }
   assert.equal(s.searches.get('products'), undefined, 'browsing is not counted as a search');
 });
@@ -89,4 +90,60 @@ test('API: numeric filters and repeated filter params over GET, keyset browse wi
   assert.ok(!('score' in first.items[0]));
   res = await app.inject({ url: `/v1/indexes/products/documents?cursor=${Buffer.from('o:2').toString('base64url')}`, headers: bearer(READ_KEY) });
   assert.deepEqual([res.statusCode, json(res).error.code], [400, 'INVALID_CURSOR'], 'an old offset cursor is refused');
+});
+
+test('SearchService: browse applies q (unranked, by id), filters and facets like search; a cursor continues only its own order', () => {
+  const { service: s } = testService({ MAX_BATCH: '50' });
+  s.createIndex({ name: 'products', facets: ['brand'] }, 'console');
+  s.upsert('products', [...PRODUCTS, { id: 'p0', title: 'Kısa Elbise', tags: ['elbise'], attrs: { brand: 'Koton', price: 300 } }, { id: 'p9', title: 'Uzun Elbise', attrs: { brand: 'Mavi', price: 1200 } }], 'indexer');
+  const matched = s.search('products', { q: 'elbise' }).items.map((d) => d.id);
+  const all = s.browse('products', { q: 'elbise' });
+  assert.deepEqual(all.items.map((d) => d.id), [...matched].sort(), 'the same documents as search, sorted by id instead of rank');
+  assert.deepEqual([all.total, all.query], [matched.length, s.search('products', { q: 'elbise' }).query]);
+  assert.ok(all.items.every((d) => !('score' in d)), 'unranked');
+  const p1 = s.browse('products', { q: 'elbise', limit: 2 });
+  const p2 = s.browse('products', { q: 'elbise', limit: 2, cursor: String(p1.nextCursor) });
+  assert.deepEqual([...p1.items, ...p2.items].map((d) => d.id), all.items.map((d) => d.id), 'keyset pages by id, nothing twice or skipped');
+  assert.deepEqual([all.items.length, p2.nextCursor], [4, null]);
+  s.upsert('products', [{ id: 'p00', title: 'Elbise kemeri' }], 'indexer');
+  assert.deepEqual(s.browse('products', { q: 'elbise', limit: 2, cursor: String(p1.nextCursor) }).items.map((d) => d.id), p2.items.map((d) => d.id), 'a document written before the cursor does not shift later pages');
+
+  const filtered = s.browse('products', { q: 'elbise', filters: { brand: ['Mavi'], price: ['lt:1000'] }, facets: ['brand'] });
+  assert.deepEqual(filtered.items.map((d) => d.id), ['p1'], 'filters AND with the match, ranges included');
+  assert.deepEqual(filtered.facets, { brand: [{ value: 'Mavi', count: 1 }] }, 'facets count the filtered set');
+  const noQ = s.browse('products', { filters: { brand: ['Mavi'] }, facets: ['brand'] });
+  assert.deepEqual([noQ.items.map((d) => d.id).sort(), noQ.total, noQ.facets.brand], [['p1', 'p2', 'p9'], 3, [{ value: 'Mavi', count: 3 }]], 'without q: filters still apply, newest first');
+  assert.deepEqual(s.browse('products', {}).facets, {}, 'no facets asked, none computed');
+
+  const newest = String(s.browse('products', { limit: 1 }).nextCursor);
+  const byId = String(p1.nextCursor);
+  assert.throws(() => s.browse('products', { q: 'elbise', cursor: newest }), CursorError, 'a newest-first cursor does not continue a q browse');
+  assert.throws(() => s.browse('products', { cursor: byId }), CursorError, 'nor the other way round');
+  assert.throws(() => s.browse('products', { filters: { price: ['gte:x'] } }), (e) => e instanceof SearchError && e.code === 'INVALID_QUERY');
+  assert.equal(s.searches.get('products') ?? 0, 2, 'only the two search() calls are counted');
+});
+
+test('API: browse takes the search filter grammar (q, filter.<key>, facets); both routes refuse unknown parameters', async (t) => {
+  const { app } = await buildApp({ MAX_BATCH: '50' });
+  t.after(() => app.close());
+  await app.inject({ method: 'POST', url: '/v1/indexes', headers: bearer(WRITE_KEY), payload: { name: 'products' } });
+  await app.inject({ method: 'PUT', url: '/v1/indexes/products/documents', headers: bearer(WRITE_KEY), payload: { documents: PRODUCTS } });
+  const browse = async (/** @type {string} */ qs) => { const r = await app.inject({ url: `/v1/indexes/products/documents?${qs}`, headers: bearer(READ_KEY) }); assert.equal(r.statusCode, 200, r.body); return json(r); };
+  let r = await browse('q=elbise');
+  assert.deepEqual(r.items.map((/** @type {any} */ d) => d.id), ['p1', 'p4']);
+  r = await browse('q=elbise&filter.price=gte:100&facets=brand,color');
+  assert.deepEqual([r.items.map((/** @type {any} */ d) => d.id), r.total, r.facets], [['p1'], 1, { brand: [{ value: 'Mavi', count: 1 }], color: [{ value: 'red', count: 1 }] }]);
+  r = await browse('filter.color=red,blue&filter.color=black');
+  assert.deepEqual(r.items.map((/** @type {any} */ d) => d.id).sort(), ['p3'], 'repeated: each value whole ("red,blue" is one literal value)');
+  r = await browse('filter.color=red,blue');
+  assert.deepEqual(r.items.map((/** @type {any} */ d) => d.id).sort(), ['p1', 'p2']);
+  r = await browse('q=elbise&limit=1');
+  const next = await browse(`q=elbise&limit=1&cursor=${r.nextCursor}`);
+  assert.deepEqual([r.items[0].id, next.items[0].id, next.nextCursor], ['p1', 'p4', null]);
+  for (const url of ['/v1/indexes/products/documents?sort=newest', '/v1/indexes/products/documents?filter.bad%20key=x', '/v1/indexes/products/search?unknown=1', '/v1/indexes/products/documents?highlight=true']) {
+    const res = await app.inject({ url, headers: bearer(READ_KEY) });
+    assert.deepEqual([res.statusCode, json(res).error.code], [400, 'VALIDATION_FAILED'], url);
+  }
+  const wrongOrder = await app.inject({ url: `/v1/indexes/products/documents?cursor=${Cursor.encode({ i: 'p1' })}`, headers: bearer(READ_KEY) });
+  assert.deepEqual([wrongOrder.statusCode, json(wrongOrder).error.code], [400, 'INVALID_CURSOR']);
 });

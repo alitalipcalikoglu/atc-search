@@ -67,9 +67,9 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | GET | `/v1/indexes/:name/integrity` | admin | FTS5 `integrity-check` → `{ index, status: ok\|corrupted, message }`. |
 | POST | `/v1/indexes/:name/clear` | write | Remove every document, keep the index → `{ removed }`. |
 | PUT | `/v1/indexes/:name/documents` | write | `{ documents: [...] }` upsert → `{ created, updated }`. |
-| GET | `/v1/indexes/:name/documents` | read | Browse newest first, keyset-paged over `(updatedAt, id)` (`limit`, `cursor`), no depth limit. |
+| GET | `/v1/indexes/:name/documents` | read | Browse, unranked, keyset-paged (`limit`, `cursor`), no depth limit; takes the search grammar `q`, `facets=a,b`, `filter.<key>` (one shared schema, `FilterGrammar`). Without `q`: newest first over `(updatedAt, id)`; with `q`: matching documents by id. `{ items, total, query, corrected, facets, nextCursor }`. |
 | GET / DELETE | `/v1/indexes/:name/documents/:id` | read / write | One document; delete. |
-| GET | `/v1/indexes/:name/search` | read | `q`, `limit`, `cursor`, `highlight`, `typo`, `facets=a,b`, `sort`, `filter.<key>=v1,v2` (one parameter is comma-split; repeat it, `filter.size=M,L&filter.size=XL`, to pass whole values), `filter.<key>=gte:10` / `between:10,20` ranges. |
+| GET | `/v1/indexes/:name/search` | read | `q`, `limit`, `cursor`, `highlight`, `typo`, `facets=a,b`, `sort`, `filter.<key>=v1,v2` (one parameter is comma-split; repeat it, `filter.size=M,L&filter.size=XL`, to pass whole values), `filter.<key>=gte:10` / `between:10,20` ranges. Unknown parameters are `400 VALIDATION_FAILED`. |
 | POST | `/v1/indexes/:name/search` | read | `{ q?, filters?, facets?, limit?, cursor?, highlight?, typo?, sort? }`, same result: `{ total, items, nextCursor, facets, query, corrected }`. |
 | GET | `/v1/indexes/:name/suggest` | read | `q`, `limit` → titles that start with the typed words. |
 | POST | `/v1/sync/content/:namespace` | write | Mirror the newest published atc-content release of a namespace into `content-<namespace>`. |
@@ -89,7 +89,7 @@ curl -s "http://localhost:3010/v1/indexes/products/search?q=kirmizi&highlight=tr
 
 ## Conventions
 
-- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Search results use the same shape (`items` are the hits) plus `total`, `facets` and `query`; their `nextCursor` encodes an offset into the ranked result and ends at `MAX_OFFSET` (default 10 000) hits, a documented exception to keyset paging, since a ranked result has no natural key order. Browsing an index (`GET /documents`) is keyset-paged over `(updatedAt, id)` with no depth limit; use it to walk a whole index. The index list, stats and suggestions are complete lists (`nextCursor: null`). Document ids are the caller's own natural keys.
+- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Search results use the same shape (`items` are the hits) plus `total`, `facets` and `query`; their `nextCursor` encodes an offset into the ranked result and ends at `MAX_OFFSET` (default 10 000) hits, a documented exception to keyset paging, since a ranked result has no natural key order. Browsing an index (`GET /documents`) is keyset-paged with no depth limit (newest first, or by id when `q` is given; the cursor continues only its own order); use it to walk a whole index or a filtered part of it. Every cursor is opaque; an edited one is `400 INVALID_CURSOR`. The index list, stats and suggestions are complete lists (`nextCursor: null`). Document ids are the caller's own natural keys.
 - Index creation, index clear and content sync honour `Idempotency-Key`: a repeat with the same key (per API key and caller — the console's `X-Actor` counts — for 24 h) replays the first 2xx answer with `Idempotent-Replayed: true`; another body is `409 IDEMPOTENCY_MISMATCH`.
 
 ## Examples
@@ -130,7 +130,7 @@ Class-based; dependencies are injected through constructors, `src/application.js
 | `Vocabulary`, `Terms`, `Filters` | `src/domain/` | Synonym and stop-word lists; terms, trigrams and Dice similarity; equality and numeric range filters |
 | `ContentSync` | `src/sync/content-sync.js` | Mirror of atc-content releases, release ordering, sync state |
 | `OptimizeScheduler` | `src/workers/optimize-scheduler.js` | Scheduled FTS optimize and trigram vacuum (`FTS_OPTIMIZE_HOURS`) |
-| `SearchApi`, `ApiKeyAuth`, `Schemas`, `Views` | `src/http/` | Fastify routes, roles and scopes, shapes |
+| `SearchApi`, `ApiKeyAuth`, `Schemas`, `FilterGrammar`, `Views` | `src/http/` | Fastify routes, roles and scopes, shapes; `FilterGrammar` is the one querystring grammar (`q`, `facets`, `filter.<key>`) of search and browse |
 
 ## Out of scope by design
 
