@@ -93,6 +93,7 @@ test('API: index lifecycle, bulk indexing, documents, search GET and POST, facet
   res = await app.inject({ url: '/v1/stats', headers: bearer(READ_KEY) });
   assert.deepEqual([json(res).indexes, json(res).documents, json(res).searchesSinceStart, json(res).items[0].name, json(res).nextCursor], [1, 3, 2, 'products', null], 'browsing is not a search');
   const metrics = await app.inject({ url: '/metrics', headers: bearer(READ_KEY) });
+  assert.match(metrics.body, /^audit_forward_refused_status 0$/m);
   assert.match(metrics.body, /search_documents\{index="products"\} 3\n/);
   assert.match(metrics.body, /search_queries_total\{index="products"\} 2\n/);
   assert.deepEqual(json(await app.inject({ method: 'POST', url: '/v1/indexes/products/clear', headers: { ...bearer(WRITE_KEY), 'content-type': 'application/json' } })), { removed: 3 });
