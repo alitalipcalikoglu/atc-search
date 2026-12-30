@@ -215,6 +215,11 @@ durable database reads.
 alert on a rising `dropped`, a `pending` that does not drain or a non-zero `refused_status`.
 
 ## Logging
+
+Request lines name the route (`req.url` is its pattern, with generated ids filled in), never the URL: no query string,
+address, search term or token. Error texts lose credentials, path and query of URLs, e-mail addresses and quoted JSON
+input (service-core `LogFields`).
+
 Same as the other three services: Fastify default request logger, inbound `X-Request-Id` up to 128 characters,
 `genReqId: randomUUID`, `reqId` on every log line per
 [OBSERVABILITY.md](../../atc-stack/docs/OBSERVABILITY.md), `req.headers.authorization` redacted. Not
@@ -225,7 +230,7 @@ error body but only additionally logged for 500s via `request.log.error({ err },
 ## Tracing
 Accepts whatever `X-Request-Id` of up to 128 characters the caller sends, replacing a longer one (no trust gate — internal service reached only via
 gateway, console or peers) and generates one when absent. Also parses an inbound `traceparent` via
-`@atc-web/atc-service-core`'s `registerRequestContext`, trust-gated on `TRUST_PROXY_HOPS` (same boundary as
+`@atc-web/atc-service-core`'s `registerRequestContext`, trust-gated on `TRUSTED_PROXIES` (same boundary as
 `X-Forwarded-*`): trusted, the caller's trace-id is continued with a fresh span-id; untrusted or
 malformed, a fresh trace is started. Both `traceId`/`spanId` are logged on every request line. No
 outbound calls happen in the request path, so there is nothing to propagate onward regardless.
