@@ -100,6 +100,8 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md),
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `SEARCH_API_KEYS`.
 
+`TRUST_PROXY_HOPS` (default `0`) is the number of reverse proxies in front of this service that append to `X-Forwarded-For`; the client address is the entry the outermost of them added, and the socket's own address when the header has fewer entries. Behind atc-gateway that is `1` plus the gateway's own `TRUST_PROXY_HOPS`. The former `TRUST_PROXY` is refused at startup.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `FTS_OPTIMIZE_HOURS` | `0` (off) | Every this many hours (1-720) run FTS5 `optimize` and rebuild every index's typo-correction term rows. Synchronous: it holds the database while it runs. |
@@ -158,7 +160,7 @@ on restart and would split unreconciled across two instances. See
 ## Observability
 
 Requests are logged with `reqId` (accepts or generates `X-Request-Id`) and `traceId`/`spanId` (a
-trusted inbound `traceparent`, gated on `TRUST_PROXY`, continues the caller's trace with a fresh
+trusted inbound `traceparent`, gated on `TRUST_PROXY_HOPS`, continues the caller's trace with a fresh
 span-id for this hop; see [OBSERVABILITY.md](../atc-stack/docs/OBSERVABILITY.md)). `/health` is a static check; `/ready` pings the database, cached for 10s.
 Unlike `atc-ratelimit`, there is no durable table backing search-query counts — `search_queries_total`
 and `searchesSinceStart` are the same in-memory counter everywhere they appear. See
