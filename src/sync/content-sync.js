@@ -1,4 +1,4 @@
-import { Signer } from '@atc-web/atc-service-core/http';
+import { ResponseBody, ResponseTooLargeError, Signer } from '@atc-web/atc-service-core/http';
 import { SearchError } from '../domain/errors.js';
 
 /**
@@ -54,18 +54,14 @@ export class ContentSync {
   async #readJson(res) {
     const declared = Number(res.headers.get('content-length') ?? 0);
     if (declared > this.maxBytes) throw new SearchError('UPSTREAM_FAILED', `atc-content body of ${declared} bytes exceeds the ${this.maxBytes}-byte cap`);
-    if (!res.body) return null;
-    const reader = res.body.getReader();
-    /** @type {Uint8Array[]} */ const chunks = [];
-    let size = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > this.maxBytes) { await reader.cancel(); throw new SearchError('UPSTREAM_FAILED', `atc-content body exceeds the ${this.maxBytes}-byte cap`); }
-      chunks.push(value);
+    let text;
+    try {
+      text = await ResponseBody.text(res, this.maxBytes);
+    } catch (err) {
+      if (err instanceof ResponseTooLargeError) throw new SearchError('UPSTREAM_FAILED', `atc-content body exceeds the ${this.maxBytes}-byte cap`);
+      throw err;
     }
-    try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return null; }
+    try { return JSON.parse(text); } catch { return null; }
   }
 
   /**
