@@ -12,6 +12,9 @@ export class ContentSync {
   /** Default byte cap on one atc-content response body. */
   static MAX_BYTES = 64 * 1024 * 1024;
 
+  /** Ids listed at most in a report. */
+  static REPORT_MAX = 100;
+
   static EVENTS = new Set(['content.release.published', 'content.release.rolled_back']);
 
   /**
@@ -31,6 +34,8 @@ export class ContentSync {
     this.now = now;
     /** @type {Record<'ok'|'failed'|'ignored', number>} */
     this.counts = { ok: 0, failed: 0, ignored: 0 };
+    /** Texts left out of an index since start because they are over MAX_DOC_BYTES. */
+    this.oversized = 0;
     /** Largest body accepted from atc-content; a release is JSON text, far below this. */
     this.maxBytes = maxBytes;
     /** @type {Map<string, Promise<unknown>>} One chain per namespace: syncs of one namespace never interleave. */
@@ -68,6 +73,8 @@ export class ContentSync {
    * Mirror one release (the newest when `release` is omitted). Syncs of one namespace run one after
    * another, and a release older than the one already mirrored is skipped (`skipped: true`), so two
    * deliveries racing each other (published r8, rolled back to r9) always leave the newest in place.
+   * Numbers only grow within a namespace: when atc-content's newest one is lower than the mirrored
+   * one, the namespace was deleted and created again (or restored), and that newest release is mirrored.
    * @param {string} namespace @param {number} [release]
    */
   sync(namespace, release) {
@@ -84,16 +91,31 @@ export class ContentSync {
     return Number(this.service.indexes.get(index)?.sync_release ?? 0);
   }
 
+  /** Number of the newest release atc-content holds. @param {string} namespace @returns {Promise<number>} */
+  async #newest(namespace) {
+    const number = (await this.#get(`/v1/namespaces/${encodeURIComponent(namespace)}/releases?limit=1`)).items?.[0]?.number;
+    if (number === undefined || number === null) throw new SearchError('INVALID_QUERY', `namespace "${namespace}" has no published release yet`);
+    return ContentSync.#releaseNumber(number);
+  }
+
+  /** @param {unknown} number @returns {number} */
+  static #releaseNumber(number) {
+    if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) throw new SearchError('UPSTREAM_FAILED', 'atc-content answered with a release number that is not a positive integer');
+    return number;
+  }
+
   /** @param {string} namespace @param {number} [release] */
   async #sync(namespace, release) {
     try {
       const ns = encodeURIComponent(namespace);
-      const number = release ?? (await this.#get(`/v1/namespaces/${ns}/releases?limit=1`)).items?.[0]?.number;
-      if (number === undefined || number === null) throw new SearchError('INVALID_QUERY', `namespace "${namespace}" has no published release yet`);
-      if (!Number.isSafeInteger(number) || number < 1) throw new SearchError('UPSTREAM_FAILED', 'atc-content answered with a release number that is not a positive integer');
       const index = `${this.target.prefix}${namespace}`;
       const mirrored = this.#mirrored(index);
-      if (Number(number) < mirrored) { this.counts.ignored++; return { index, release: Number(number), removed: 0, indexed: 0, skipped: true, mirrored }; }
+      let number = release === undefined ? await this.#newest(namespace) : ContentSync.#releaseNumber(release);
+      if (number < mirrored) {
+        const newest = release === undefined ? number : await this.#newest(namespace);
+        if (newest >= mirrored) { this.counts.ignored++; return { index, release: number, removed: 0, indexed: 0, skipped: true, mirrored }; }
+        number = newest;
+      }
       const body = await this.#get(`/v1/namespaces/${ns}/releases/${number}`);
       const content = ContentSync.#releaseContent(body);
       const published = typeof body.release.createdAt === 'string' ? Date.parse(body.release.createdAt) : NaN;
@@ -109,9 +131,10 @@ export class ContentSync {
         }
       }
       const description = `Published content of "${namespace}", release ${number} (atc-content)`;
-      const r = this.service.replaceIndex(index, docs, 'atc-content', { description, facets: ['locale'], language: this.target.language }, { release: Number(number), publishedAt: Number.isFinite(published) ? published : null });
+      const { removed, indexed, oversized } = this.service.replaceIndex(index, docs, 'atc-content', { description, facets: ['locale'], language: this.target.language }, { release: number, publishedAt: Number.isFinite(published) ? published : null });
       this.counts.ok++;
-      return { index, release: Number(number), ...r };
+      this.oversized += oversized.length;
+      return { index, release: number, removed, indexed, ...(oversized.length ? { oversizedCount: oversized.length, oversized: oversized.slice(0, ContentSync.REPORT_MAX) } : {}) };
     } catch (err) {
       this.counts.failed++;
       throw err;

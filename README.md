@@ -112,7 +112,7 @@ Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`; `30s` and the other duration 
 
 - API keys compared in constant time; per-key rate limit; read/write roles checked before body validation; index scoping on every endpoint that names an index, including listings and stats.
 - User queries are tokenised and quoted before reaching FTS5: no operator or wildcard from the input runs as syntax; column filters are only the three known fields (`title`, `body`, `tags`), written by the parser, any other name is refused. Synonyms and stop-words are folded and quoted the same way.
-- Content sync: the atc-content body is read with a byte cap, its shape and release number are validated before use, and an id that would pass 200 characters fails the sync instead of being truncated.
+- Content sync: the atc-content body is read with a byte cap, its shape and release number are validated before use, and an id that would pass 200 characters fails the sync instead of being truncated. A text over `MAX_DOC_BYTES` is left out, reported in the answer (`oversized`) and counted in `search_content_sync_oversized_total`.
 - Highlights are HTML-escaped; only the `<mark>` tags are markup.
 - Documents are bounded (`MAX_DOC_BYTES`, `MAX_ATTRS`), batches bounded (`MAX_BATCH`), pages and paging depth bounded (`MAX_PAGE`, `MAX_OFFSET`), bodies capped (`BODY_LIMIT`); unknown fields rejected.
 - `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` on every response; container runs as the unprivileged `node` user.

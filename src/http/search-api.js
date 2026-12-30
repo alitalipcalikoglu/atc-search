@@ -142,7 +142,7 @@ export class SearchApi {
     });
 
     // ---- mirror of atc-content (on demand; events do the same through the hook)
-    api.post('/sync/content/:namespace', { config: { idempotent: true, audit: AuditClient.route('atc-search.content.sync', (r) => ({ type: 'namespace', id: /** @type {any} */ (r.params).namespace }), (_r, b) => ({ release: b?.release, indexed: b?.indexed })) }, ...write, schema: { params: Schemas.namespaceParams } }, async (request) => {
+    api.post('/sync/content/:namespace', { config: { idempotent: true, audit: AuditClient.route('atc-search.content.sync', (r) => ({ type: 'namespace', id: /** @type {any} */ (r.params).namespace }), (_r, b) => ({ release: b?.release, indexed: b?.indexed, oversized: b?.oversizedCount })) }, ...write, schema: { params: Schemas.namespaceParams } }, async (request) => {
       if (!this.contentSync) throw new SearchError('SYNC_DISABLED', 'content sync is off (CONTENT_URL)');
       const ns = /** @type {{ namespace: string }} */ (request.params).namespace;
       ApiKeyAuth.assertIndex(request.apiKey, `${/** @type {any} */ (this.config.contentSync).prefix}${ns}`);
@@ -193,7 +193,7 @@ export class SearchApi {
         '# HELP search_sync_lag_seconds Seconds from a content release\'s publication in atc-content to its mirroring here, per synced index.',
         '# TYPE search_sync_lag_seconds gauge',
         ...all.flatMap((i) => { const sync = Views.sync(i); return sync?.lagSeconds == null ? [] : [`search_sync_lag_seconds{index="${i.name}"} ${sync.lagSeconds}`]; }),
-        ...(this.contentSync ? ['# HELP search_content_sync_total Content release syncs by outcome since start.', '# TYPE search_content_sync_total counter', ...Object.entries(this.contentSync.counts).map(([k, v]) => `search_content_sync_total{outcome="${k}"} ${v}`)] : []),
+        ...(this.contentSync ? ['# HELP search_content_sync_total Content release syncs by outcome since start.', '# TYPE search_content_sync_total counter', ...Object.entries(this.contentSync.counts).map(([k, v]) => `search_content_sync_total{outcome="${k}"} ${v}`), '# HELP search_content_sync_oversized_total Texts left out of a synced index since start because they are over MAX_DOC_BYTES.', '# TYPE search_content_sync_oversized_total counter', `search_content_sync_oversized_total ${this.contentSync.oversized}`] : []),
         ...AuditMetrics.lines(this.audit),
         '# HELP search_process_uptime_seconds Process uptime.',
         '# TYPE search_process_uptime_seconds gauge',

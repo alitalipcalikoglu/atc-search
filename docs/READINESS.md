@@ -126,7 +126,9 @@ stays above the default force-exit (`test/shutdown.test.js` checks it).
 - `MAX_BATCH` (env, default `500`, range 1–10,000) — documents per `PUT .../documents` call; the
   whole batch is validated and applied in one transaction, so a batch that fails validation applies
   nothing.
-- `MAX_DOC_BYTES` (env, default `65_536`) — JSON-encoded size cap per document.
+- `MAX_DOC_BYTES` (env, default `65_536`) — JSON-encoded size cap per document. The content sync
+  leaves a text over it out of the index, reports it and counts it in
+  `search_content_sync_oversized_total`; it does not fail the sync.
 - `MAX_ATTRS` (env, default `50`, range 1–500) — flattened attribute-value rows per document (tags
   count toward this too).
 - `MAX_PAGE` (env, default `100`, range 1–1,000) — largest `limit` a search/browse call may request

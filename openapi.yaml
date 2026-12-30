@@ -114,7 +114,8 @@ paths:
         sees per-index metric lines for every index, not only its own. Also, unlike every `/v1/*`
         route, it is not rate-limited and it is not under `/v1`. Includes
         `search_sync_lag_seconds{index}` (seconds from a content release's publication to its
-        mirroring) for every content-synced index whose release carried a publication time.
+        mirroring) for every content-synced index whose release carried a publication time, and
+        `search_content_sync_oversized_total` (texts left out because they are over `MAX_DOC_BYTES`).
       x-stack-visibility: operational
       x-required-role: read
       x-index-scoped: false
@@ -930,6 +931,8 @@ paths:
         release from atc-content and makes that index hold exactly its strings: one document per key and locale
         (`<locale>:<key>`), the text as title, the key's description as body, `namespace`/`locale`/`key` as
         attributes, `locale` as facet. The index is created on first use with `CONTENT_INDEX_LANGUAGE`.
+        A text whose document is over `MAX_DOC_BYTES` is left out and reported (`oversized`); the rest is indexed.
+        A namespace that was deleted and created again starts over at release 1 and is mirrored from there.
         `503 SYNC_DISABLED` while `CONTENT_URL` is not set.
       x-stack-visibility: authenticated
       x-required-role: write
@@ -990,6 +993,8 @@ paths:
                   release: { type: integer }
                   removed: { type: integer }
                   indexed: { type: integer }
+                  oversizedCount: { type: integer, description: 'Texts left out because their document is over `MAX_DOC_BYTES`; present when there are any.' }
+                  oversized: { type: array, maxItems: 100, items: { type: string }, description: 'Ids (`<locale>:<key>`) of the texts left out, the first 100; present with `oversizedCount`.' }
         "400":
           description: INVALID_QUERY, the body is not JSON.
           content: { application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } } }
@@ -1300,6 +1305,8 @@ components:
         indexed: { type: integer }
         skipped: { type: boolean, description: 'Present and true when the release is older than the one the index mirrors: nothing changed.' }
         mirrored: { type: integer, description: Release the index mirrors, present with `skipped`. }
+        oversizedCount: { type: integer, description: 'Texts left out because their document is over `MAX_DOC_BYTES`; present when there are any.' }
+        oversized: { type: array, maxItems: 100, items: { type: string }, description: 'Ids (`<locale>:<key>`) of the texts left out, the first 100; present with `oversizedCount`.' }
 
     SynonymsRequest:
       type: object

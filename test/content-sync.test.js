@@ -136,3 +136,60 @@ test('API: GET index, /v1/stats and /metrics expose the sync state and lag of co
   res = await app.inject({ url: '/v1/indexes/content-shop', headers: bearer(READ_KEY) });
   assert.deepEqual([JSON.parse(res.body).index.sync.release, JSON.parse(res.body).index.sync.lagSeconds], [5, null], 'no publication time upstream: lag unknown');
 });
+
+/** A stand-in for atc-content whose namespace "shop" can be deleted and created again. */
+class RecreatableContent {
+  /** @type {Record<string, unknown>[]} Contents of release 1, 2, ... */
+  releases = [];
+
+  /** @param {Record<string, string>} strings */
+  publish(strings) {
+    this.releases.push({ keys: Object.fromEntries(Object.entries(strings).map(([k, tr]) => [k, { description: '', values: { tr } }])) });
+  }
+
+  fetch = /** @type {typeof fetch} */ (async (url) => {
+    const { pathname } = new URL(String(url));
+    if (pathname.endsWith('/releases')) return Response.json({ items: this.releases.length ? [{ number: this.releases.length }] : [] });
+    const number = Number(pathname.split('/').at(-1));
+    const content = this.releases[number - 1];
+    return content ? Response.json({ release: { number, content } }) : Response.json({ error: { code: 'RELEASE_NOT_FOUND', message: 'gone' } }, { status: 404 });
+  });
+}
+
+test('content sync: a namespace deleted and created again replaces the old strings, on demand and by event', async () => {
+  const target = { url: 'http://content.test', apiKey: 'k'.repeat(40), timeoutMs: 1000, prefix: 'content-', language: /** @type {'none'} */ ('none') };
+  for (const release of [undefined, 1]) {
+    const { service } = testService();
+    const upstream = new RecreatableContent();
+    const sync = new ContentSync({ service, target, hookSecret: null, fetch: upstream.fetch });
+    for (const text of ['old one', 'old two', 'old three']) upstream.publish({ a: text });
+    await sync.sync('shop');
+    assert.equal((await sync.sync('shop', 2)).skipped, true, 'a late delivery of the same namespace is still skipped');
+    upstream.releases = [];
+    upstream.publish({ a: 'new text' });
+    const r = await sync.sync('shop', release);
+    assert.deepEqual(r, { index: 'content-shop', release: 1, removed: 1, indexed: 1 });
+    assert.equal(service.getDocument('content-shop', 'tr:a').title, 'new text');
+    assert.equal(service.getIndex('content-shop').sync_release, 1);
+    upstream.publish({ a: 'newer text' });
+    assert.equal((await sync.sync('shop', 2)).release, 2, 'and follows the new namespace from there');
+  }
+});
+
+test('content sync: a text over MAX_DOC_BYTES is left out and reported, the others are indexed', async (t) => {
+  const upstream = new RecreatableContent();
+  upstream.publish({ small: 'küçük', huge: 'x'.repeat(70_000), last: 'son' });
+  const { app, service, contentSync } = await (async () => {
+    const wired = testService();
+    const target = { url: 'http://content.test', apiKey: 'k'.repeat(40), timeoutMs: 1000, prefix: 'content-', language: /** @type {'none'} */ ('none') };
+    const contentSync = new ContentSync({ service: wired.service, target, hookSecret: null, fetch: upstream.fetch });
+    const built = await buildApp(undefined, { service: wired.service, contentSync });
+    return { ...built, service: wired.service, contentSync };
+  })();
+  t.after(() => app.close());
+  assert.deepEqual(await contentSync.sync('shop'), { index: 'content-shop', release: 1, removed: 0, indexed: 2, oversizedCount: 1, oversized: ['tr:huge'] });
+  assert.deepEqual(service.browse('content-shop', {}).items.map((d) => d.id).sort(), ['tr:last', 'tr:small']);
+  const metrics = (await app.inject({ url: '/metrics', headers: bearer(READ_KEY) })).body;
+  assert.match(metrics, /^search_content_sync_oversized_total 1$/m);
+  assert.throws(() => service.upsert('content-shop', [{ id: 'x', title: 'x'.repeat(70_000) }], 'console'), { code: 'DOCUMENT_TOO_LARGE' }, 'a direct write is still refused');
+});

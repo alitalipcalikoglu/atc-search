@@ -142,7 +142,8 @@ export class SearchService {
 
   /**
    * Make an index hold exactly these documents (created on first use), in one transaction: what a
-   * mirror of another system does. Not bound by MAX_BATCH; every document is still validated.
+   * mirror of another system does. Not bound by MAX_BATCH; every document is still validated. One over
+   * MAX_DOC_BYTES is left out and reported in `oversized` (ids), so it does not hold back the others.
    * @param {string} index
    * @param {DocumentInput[]} docs
    * @param {string} source
@@ -150,7 +151,17 @@ export class SearchService {
    * @param {{ release: number, publishedAt: number|null }} [sync]  The content release this replace mirrors, recorded in the same transaction.
    */
   replaceIndex(index, docs, source, create, sync) {
-    const prepared = docs.map((d, i) => this.#validate(d, i));
+    /** @type {string[]} */
+    const oversized = [];
+    const prepared = docs.flatMap((d, i) => {
+      try {
+        return [this.#validate(d, i)];
+      } catch (err) {
+        if (!(err instanceof SearchError) || err.code !== 'DOCUMENT_TOO_LARGE') throw err;
+        oversized.push(d.id);
+        return [];
+      }
+    });
     return this.db.transaction(() => {
       if (!this.indexes.get(index)) this.createIndex({ name: index, ...create }, source);
       const analyzer = Analyzer.for(this.indexes.require(index).language);
@@ -158,7 +169,7 @@ export class SearchService {
       const now = this.now();
       for (const p of prepared) this.documents.upsert({ index, source, ...p.doc }, p.rows, now, analyzer);
       if (sync) this.indexes.setSync(index, { description: create.description, release: sync.release, syncedAt: now, publishedAt: sync.publishedAt });
-      return { removed, indexed: prepared.length };
+      return { removed, indexed: prepared.length, oversized };
     });
   }
 
