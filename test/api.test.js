@@ -117,6 +117,8 @@ test('API: ids of the full length and script are reachable and browsable; the me
   t.after(() => app.close());
   const create = (/** @type {string} */ url, /** @type {any} */ payload) => app.inject({ method: 'POST', url, headers: bearer(RW_KEY), payload });
   await create('/v1/indexes', { name: 'products' });
+  const put = (/** @type {string} */ id) => app.inject({ method: 'PUT', url: '/v1/indexes/products/documents', headers: bearer(RW_KEY), payload: { documents: [{ id, title: 'x' }] } });
+  assert.deepEqual([(await put('.')).statusCode, (await put('..')).statusCode], [400, 400], 'a client would turn DELETE …/documents/.. into a delete of the index');
   const ids = ['a'.repeat(200), 'ş'.repeat(200), '漢'.repeat(200), '😀'.repeat(100)];
   assert.equal((await app.inject({ method: 'PUT', url: '/v1/indexes/products/documents', headers: bearer(RW_KEY), payload: { documents: ids.map((id) => ({ id, title: 'x' })) } })).statusCode, 200);
   for (const id of ids) assert.equal((await app.inject({ url: `/v1/indexes/products/documents/${encodeURIComponent(id)}`, headers: bearer(READ_KEY) })).statusCode, 200, id.slice(0, 2));

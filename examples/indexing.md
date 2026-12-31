@@ -19,7 +19,7 @@ scurl -X PUT $SEARCH/v1/indexes/products/documents -d '{
 
 | Field | Rules |
 |---|---|
-| `id` | your identifier, 1–200 chars, unique per index |
+| `id` | your identifier, 1–200 chars, unique per index; not `.` or `..`, which clients resolve away in a URL |
 | `title` | required; searched with the highest weight, used for suggestions |
 | `body` | optional; searched, snippeted in highlights |
 | `tags` | optional strings; searched (weight `tags`) **and** filterable/facetable under the key `tags` |

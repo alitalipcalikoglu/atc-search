@@ -4,6 +4,8 @@ import { FilterGrammar } from './filter-grammar.js';
 export class Schemas {
   static name = { type: 'string', pattern: '^[a-z0-9]+([.\\-_][a-z0-9]+)*$', maxLength: 80 };
   static docId = { type: 'string', minLength: 1, maxLength: 200 };
+  /** For a new record: `.` and `..` are refused, because clients resolve them away in a path, and `DELETE .../..` then deletes the parent. */
+  static newDocId = { ...Schemas.docId, not: { enum: ['.', '..'] } };
   static description = { type: 'string', maxLength: 500 };
   static weights = { type: 'object', additionalProperties: false, properties: { title: { type: 'number' }, body: { type: 'number' }, tags: { type: 'number' } } };
   static facets = { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 64 } };
@@ -26,7 +28,7 @@ export class Schemas {
   /** The 1 000-entry caps are checked in the domain (`413 BATCH_TOO_LARGE`), not here (which would answer 400). */
   static synonyms = Schemas.body(['groups'], { groups: { type: 'array', items: { type: 'array', minItems: 2, maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 100 } } } });
   static stopwords = Schemas.body(['words'], { words: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 100 } } });
-  static upsert = Schemas.body(['documents'], { documents: { type: 'array', minItems: 1, maxItems: 10_000, items: { type: 'object', required: ['id', 'title'], properties: { id: Schemas.docId, title: { type: 'string' }, body: { type: 'string' }, tags: { type: 'array', maxItems: 100, items: { type: 'string', maxLength: 100 } }, attrs: { type: 'object' }, url: { type: 'string', maxLength: 2048 } }, additionalProperties: false } } });
+  static upsert = Schemas.body(['documents'], { documents: { type: 'array', minItems: 1, maxItems: 10_000, items: { type: 'object', required: ['id', 'title'], properties: { id: Schemas.newDocId, title: { type: 'string' }, body: { type: 'string' }, tags: { type: 'array', maxItems: 100, items: { type: 'string', maxLength: 100 } }, attrs: { type: 'object' }, url: { type: 'string', maxLength: 2048 } }, additionalProperties: false } } });
   static searchBody = Schemas.body([], {
     q: { type: 'string', maxLength: 500 }, filters: { type: 'object', maxProperties: 20, additionalProperties: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 200 } } },
     facets: Schemas.facets, limit: { type: 'integer', minimum: 1, maximum: 1000 }, cursor: Schemas.cursor, highlight: { type: 'boolean' }, sort: Schemas.sort, typo: { type: 'boolean' },

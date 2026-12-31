@@ -1378,6 +1378,8 @@ components:
           type: string
           minLength: 1
           maxLength: 200
+          not: { enum: [".", ".."] }
+          description: Not `.` or `..`, which clients resolve away in a URL.
         title:
           type: string
           description: Required; rejected with 400 `INVALID_DOCUMENT` if empty after trimming.
