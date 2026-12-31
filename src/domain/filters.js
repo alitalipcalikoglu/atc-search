@@ -68,7 +68,7 @@ export class Filters {
       for (const value of values) {
         if (!Filters.isRange(value)) { eq.push(value); continue; }
         const r = Filters.range(k, value);
-        out.ranges[k] = out.ranges[k] ? Filters.intersect(out.ranges[k], r) : r;
+        out.ranges[k] = Object.hasOwn(out.ranges, k) ? Filters.intersect(out.ranges[k], r) : r;
       }
       if (eq.length) out.eq[k] = eq;
     }

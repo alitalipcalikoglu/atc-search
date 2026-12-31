@@ -224,7 +224,7 @@ export class SearchService {
     const analyzer = Analyzer.for(row.language);
     const typo = q.typo ?? row.typo_tolerance === 1;
     const corrector = typo ? { known: (/** @type {string} */ t, /** @type {boolean} */ p) => this.documents.knows(index, t, p), closest: (/** @type {string} */ t) => this.documents.closest(index, t) } : null;
-    const parsed = QueryParser.parse(q.q ?? '', (w) => analyzer.term(w), { vocabulary: new Vocabulary(row, analyzer), corrector });
+    const parsed = QueryParser.parse(q.q ?? '', (w) => analyzer.term(w), { vocabulary: new Vocabulary(row, analyzer), corrector, open: (w) => analyzer.open(w) });
     return { analyzer, parsed, filters: Filters.parse(q.filters), facets: SearchService.#facets(q.facets) };
   }
 
@@ -312,14 +312,16 @@ export class SearchService {
   }
 
   /**
-   * Type-ahead on titles.
+   * Type-ahead on titles: every word typed is in the title, in any place, the last one as a prefix.
    * @param {string} index @param {string} q @param {number} [limit]
    */
   suggest(index, q, limit = 10) {
     const analyzer = Analyzer.for(this.indexes.require(index).language);
-    const words = TextFold.tokens(TextFold.fold(q)).map((t) => analyzer.term(t.text));
-    if (!words.length) return [];
-    const match = `title : "${words.join(' ')}"*`;
+    const words = TextFold.tokens(TextFold.fold(q)).map((t) => t.text);
+    const last = words.pop();
+    if (last === undefined) return [];
+    const typed = [`"${analyzer.term(last)}"*`, ...analyzer.open(last).map((s) => `"${s}"`)].join(' OR ');
+    const match = `title : (${[...words.map((w) => `"${analyzer.term(w)}"`), `(${typed})`].join(' AND ')})`;
     return this.documents.suggest(index, match, Math.min(limit, this.options.maxPage));
   }
 

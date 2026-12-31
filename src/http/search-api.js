@@ -50,6 +50,9 @@ export class SearchApi {
       ...(config.tls ? { https: { cert: readFileSync(config.tls.certPath), key: readFileSync(config.tls.keyPath), minVersion: 'TLSv1.2' } } : {}),
       ...requestOptions({ trustedProxies: config.trustedProxies, logger: this.logger, logLevel: config.logLevel }),
       bodyLimit: config.bodyLimit,
+      // A document id is up to 200 characters of any script; the router measures the percent-encoded form, up to 12 characters per
+      // code point. The default of 100 answered 414 for a long or non-Latin one.
+      routerOptions: { maxParamLength: Schemas.docId.maxLength * 12 },
       ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
     });
     registerRequestContext(app, { trustedProxies: config.trustedProxies });
@@ -170,7 +173,8 @@ export class SearchApi {
   /** @param {FastifyInstance} ops */
   #registerMetrics(ops) {
     ops.addHook('onRequest', this.auth.hook);
-    ops.get('/metrics', { logLevel: 'warn', preValidation: ApiKeyAuth.require('read') }, async (_request, reply) => {
+    ops.get('/metrics', { logLevel: 'warn', preValidation: ApiKeyAuth.require('read') }, async (request, reply) => {
+      if (request.apiKey?.indexes) throw new SearchError('FORBIDDEN', 'the metrics name every index; they need a key without index scopes');
       const counts = this.indexes.counts();
       const all = this.indexes.all();
       reply.type('text/plain; version=0.0.4; charset=utf-8');

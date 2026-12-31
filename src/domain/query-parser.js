@@ -21,6 +21,7 @@ import { TextFold } from './text-fold.js';
  * @typedef {object} ParseOptions
  * @property {{ isStop(folded: string): boolean, synonyms: Map<string, string[]> }} [vocabulary]
  * @property {Corrector|null} [corrector]
+ * @property {(folded: string) => string[]} [open]  The index's {@link import('./analyzer.js').Analyzer.open}, for the unfinished last word.
  */
 export class QueryParser {
   static MAX_TERMS = 32;
@@ -34,7 +35,7 @@ export class QueryParser {
    * @param {ParseOptions} [options]
    * @returns {ParsedQuery}
    */
-  static parse(input, term = (w) => w, { vocabulary, corrector = null } = {}) {
+  static parse(input, term = (w) => w, { vocabulary, corrector = null, open = () => [] } = {}) {
     if (input.length > 500) throw new SearchError('INVALID_QUERY', 'query is longer than 500 characters');
     const parts = [...input.matchAll(/(-?)(?:([A-Za-z][A-Za-z0-9_]*):)?"([^"]*)"|(-?)(?:([A-Za-z][A-Za-z0-9_]*):)?(\S+)/g)]
       .map((m) => {
@@ -65,10 +66,15 @@ export class QueryParser {
       const words = p.words.join(' ');
       from.push(words);
       /** @type {string[]} */ let alts = [`"${words}"${p.prefix ? '*' : ''}`];
+      const stems = p.prefix ? open(p.folded[p.folded.length - 1]).filter((s) => s !== p.words[p.words.length - 1]) : [];
+      for (const s of stems) {
+        alts.push(`"${[...p.words.slice(0, -1), s].join(' ')}"`);
+        terms.push({ text: s, prefix: false });
+      }
       let shown = words;
-      if (p.single && corrector && p.folded[0].length >= QueryParser.MIN_CORRECT && !/^\d+$/.test(p.words[0]) && !corrector.known(p.words[0], p.prefix)) {
+      if (p.single && corrector && p.folded[0].length >= QueryParser.MIN_CORRECT && !/^\d+$/.test(p.words[0]) && !corrector.known(p.words[0], p.prefix) && !stems.some((s) => corrector.known(s, false))) {
         const closest = corrector.closest(p.words[0]);
-        if (closest.length) { alts = closest.map((c) => `"${c}"`); shown = closest[0]; corrected = true; for (const c of closest) terms.push({ text: c, prefix: false }); }
+        if (closest.length) { alts = closest.map((c) => `"${c}"`); terms.length -= stems.length; shown = closest[0]; corrected = true; for (const c of closest) terms.push({ text: c, prefix: false }); }
       }
       to.push(shown);
       for (const w of p.words) terms.push({ text: w, prefix: p.prefix });

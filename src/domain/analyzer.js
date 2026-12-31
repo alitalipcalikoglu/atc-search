@@ -23,6 +23,11 @@ export class Analyzer {
     return this.language === 'tr' ? TurkishStemmer.stem(folded) : folded;
   }
 
+  /** Terms the finished word may be stored as, besides those that start with it. @param {string} folded An unfinished token. */
+  open(folded) {
+    return this.language === 'tr' ? TurkishStemmer.open(folded) : [];
+  }
+
   /** Text as the full-text index stores it: terms separated by spaces. @param {string} text */
   text(text) {
     const folded = TextFold.fold(text);

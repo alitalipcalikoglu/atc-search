@@ -132,3 +132,34 @@ test('DocumentStore: filter values do not change the SQL shape, and the statemen
   assert.ok(documents.cache.size <= 128, `cache stays bounded (${documents.cache.size})`);
   assert.deepEqual(s.search('products', { q: '', filters: { color: ['red', 'blue'] } }).items.map((h) => h.id).sort(), ['p1', 'p2'], 'filters still apply');
 });
+
+test('suggestions and type-ahead: words in any order, and a Turkish suffix half typed loses nothing', () => {
+  const { service: s } = testService();
+  s.createIndex({ name: 'p' }, 'console');
+  s.upsert('p', PRODUCTS, 'indexer');
+  for (const q of ['kırmızı elb', 'elbise kır', 'yazlık kırmızı']) assert.deepEqual(s.suggest('p', q).map((x) => x.title), ['Kırmızı Yazlık Elbise'], q);
+  assert.deepEqual(s.suggest('p', 'elbise olmayan'), [], 'every word has to be there');
+  s.createIndex({ name: 'tr', language: 'tr' }, 'console');
+  s.upsert('tr', [{ id: 'k', title: 'Kitaplar ve defterler' }, { id: 'o', title: 'Öğretmenlerimiz' }, { id: 'm', title: 'Kiraz' }], 'indexer');
+  for (const [word, id] of [['kitaplar', 'k'], ['defterler', 'k'], ['öğretmenlerimiz', 'o']]) {
+    for (let n = 3; n <= word.length; n++) {
+      const typed = word.slice(0, n);
+      assert.deepEqual([s.suggest('tr', typed).map((x) => x.id), s.search('tr', { q: typed }).items.map((x) => x.id), s.search('tr', { q: typed, typo: true }).query], [[id], [id], s.search('tr', { q: typed }).query], typed);
+    }
+  }
+  assert.match(String(s.search('tr', { q: 'kitapl', highlight: true }).items[0].highlights?.title), /<mark>Kitaplar<.mark>/);
+  assert.equal(s.search('tr', { q: 'kitapx' }).total, 0, 'only the beginning of a suffix is taken off');
+});
+
+test('a very long token does not hold the process up; repeated attribute values count once; decomposed text is highlighted', () => {
+  const { service: s } = testService();
+  s.createIndex({ name: 'tr', language: 'tr' }, 'console');
+  const started = performance.now();
+  s.upsert('tr', [{ id: 'long', title: 't', body: 'ab'.repeat(30_000) }], 'indexer');
+  assert.ok(performance.now() - started < 500, 'linear in the length of the token');
+  s.upsert('tr', [{ id: 'dup', title: 'Çiçek'.normalize('NFD'), attrs: { color: ['zz', 'zz', 'zz'] } }], 'indexer');
+  const r = s.search('tr', { q: 'çiçek', facets: ['color'], highlight: true });
+  assert.deepEqual(r.facets.color, [{ value: 'zz', count: 1 }]);
+  assert.match(JSON.stringify(r.items[0]).normalize('NFC'), /<mark>Çiçek<\/mark>/);
+  assert.equal(s.search('tr', { q: '', filters: { constructor: ['gte:1'], toString: ['lte:1'] } }).total, 0, 'names of Object.prototype are plain attribute names');
+});

@@ -109,10 +109,8 @@ paths:
       tags: [system]
       summary: Prometheus metrics
       description: >-
-        Prometheus text exposition format. Requires a `read`-role API key but, unlike every other
-        authenticated route, is **not** index-scoped: a key scoped to a subset of indexes still
-        sees per-index metric lines for every index, not only its own. Also, unlike every `/v1/*`
-        route, it is not rate-limited and it is not under `/v1`. Includes
+        Prometheus text exposition format. Requires a `read`-role API key without index scopes:
+        the lines name every index, so a scoped key gets `403 FORBIDDEN`. Unlike every `/v1/*` route, it is not rate-limited and it is not under `/v1`. Includes
         `search_sync_lag_seconds{index}` (seconds from a content release's publication to its
         mirroring) for every content-synced index whose release carried a publication time, and
         `search_content_sync_oversized_total` (texts left out because they are over `MAX_DOC_BYTES`).
@@ -1129,7 +1127,7 @@ components:
     CursorParam:
       type: string
       minLength: 1
-      maxLength: 512
+      maxLength: 2048
       description: Opaque `nextCursor` of the previous page; anything else (an edited cursor, a cursor of another order or an earlier version) is `400 INVALID_CURSOR`.
 
     SortParam:

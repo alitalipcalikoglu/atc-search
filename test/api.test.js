@@ -111,3 +111,25 @@ test('API: content sync routes answer 503 while CONTENT_URL is not set; the hook
   const hook = await app.inject({ method: 'POST', url: '/v1/hooks/webhook-out', payload: '{}', headers: { 'content-type': 'application/json' } });
   assert.deepEqual([hook.statusCode, json(hook).error.code], [503, 'SYNC_DISABLED']);
 });
+
+test('API: ids of the full length and script are reachable and browsable; the metrics need a key without index scopes', async (t) => {
+  const { app } = await buildApp();
+  t.after(() => app.close());
+  const create = (/** @type {string} */ url, /** @type {any} */ payload) => app.inject({ method: 'POST', url, headers: bearer(RW_KEY), payload });
+  await create('/v1/indexes', { name: 'products' });
+  const ids = ['a'.repeat(200), 'ş'.repeat(200), '漢'.repeat(200), '😀'.repeat(100)];
+  assert.equal((await app.inject({ method: 'PUT', url: '/v1/indexes/products/documents', headers: bearer(RW_KEY), payload: { documents: ids.map((id) => ({ id, title: 'x' })) } })).statusCode, 200);
+  for (const id of ids) assert.equal((await app.inject({ url: `/v1/indexes/products/documents/${encodeURIComponent(id)}`, headers: bearer(READ_KEY) })).statusCode, 200, id.slice(0, 2));
+  /** @type {string[]} */ const seen = [];
+  for (let cursor = ''; ;) {
+    const res = await app.inject({ url: `/v1/indexes/products/documents?limit=1${cursor && `&cursor=${cursor}`}`, headers: bearer(READ_KEY) });
+    assert.equal(res.statusCode, 200, res.body);
+    seen.push(json(res).items[0].id);
+    cursor = json(res).nextCursor;
+    if (!cursor) break;
+  }
+  assert.deepEqual(seen.sort(), [...ids].sort());
+  assert.equal((await app.inject({ method: 'DELETE', url: `/v1/indexes/products/documents/${encodeURIComponent(ids[2])}`, headers: bearer(RW_KEY) })).statusCode < 300, true);
+  const scoped = await app.inject({ url: '/metrics', headers: bearer(SHOP_KEY) });
+  assert.deepEqual([scoped.statusCode, json(scoped).error.code], [403, 'FORBIDDEN']);
+});

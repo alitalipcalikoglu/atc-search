@@ -8,8 +8,8 @@ export class Schemas {
   static weights = { type: 'object', additionalProperties: false, properties: { title: { type: 'number' }, body: { type: 'number' }, tags: { type: 'number' } } };
   static facets = { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 64 } };
   static limit = { type: 'string', pattern: '^([1-9]|[1-9][0-9]|[1-9][0-9][0-9]|1000)$' };
-  /** Opaque core cursor (search offset or browse keyset position). */
-  static cursor = { type: 'string', minLength: 1, maxLength: 512 };
+  /** Opaque core cursor (search offset or browse keyset position); the position holds a document id, up to 1 200 bytes of JSON. */
+  static cursor = { type: 'string', minLength: 1, maxLength: 2048 };
   static sort = { type: 'string', enum: ['relevance', 'newest', 'oldest'] };
 
   /**

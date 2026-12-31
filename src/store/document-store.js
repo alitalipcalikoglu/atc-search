@@ -255,12 +255,12 @@ export class DocumentStore {
   facet({ index, match, filters, key, limit }) {
     const { where, params } = this.#where(index, match, filters);
     const from = match ? 'FROM documents_fts f JOIN documents d ON d.rowid = f.rowid' : 'FROM documents d';
-    const sql = `SELECT a.value, COUNT(*) AS n ${from} JOIN document_attrs a ON a.doc_rowid = d.rowid AND a.key = ? WHERE ${where} GROUP BY a.value ORDER BY n DESC, a.value LIMIT ?`;
+    const sql = `SELECT a.value, COUNT(DISTINCT d.rowid) AS n ${from} JOIN document_attrs a ON a.doc_rowid = d.rowid AND a.key = ? WHERE ${where} GROUP BY a.value ORDER BY n DESC, a.value LIMIT ?`;
     return /** @type {{ value: string, n: number }[]} */ (this.#stmt(sql).all(key, ...params, limit)).map((r) => ({ value: r.value, count: Number(r.n) }));
   }
 
   /**
-   * Titles starting with the folded prefix, for type-ahead.
+   * Titles that match, for type-ahead.
    * @param {string} index @param {string} match @param {number} limit
    */
   suggest(index, match, limit) {

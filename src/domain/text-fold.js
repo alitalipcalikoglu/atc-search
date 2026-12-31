@@ -10,13 +10,14 @@ export class TextFold {
   }
 
   /**
-   * Tokens of a text as `{ text, start, end }`, letters and digits only, in document order.
+   * Tokens of a text as `{ text, start, end }`, letters and digits only (with the combining marks
+   * on them, so decomposed text splits like composed text), in document order.
    * @param {string} text
    */
   static tokens(text) {
     /** @type {{ text: string, start: number, end: number }[]} */
     const out = [];
-    for (const m of text.matchAll(/[\p{L}\p{N}]+/gu)) out.push({ text: m[0], start: m.index, end: m.index + m[0].length });
+    for (const m of text.matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)) out.push({ text: m[0], start: m.index, end: m.index + m[0].length });
     return out;
   }
 }
